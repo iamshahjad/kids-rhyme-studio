@@ -1,13 +1,17 @@
 import os
 import re
 import json
+import math
+import wave
 import time
+import struct
 import base64
 import asyncio
 import textwrap
 import subprocess
 from io import BytesIO
 from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 
 import requests
 import edge_tts
@@ -47,17 +51,18 @@ def get_candidate_gemini_models():
             valid.append(full_name)
 
     ranked = []
-    # 1. Stable Flash models first
     for n in valid:
         low = n.lower()
-        if "flash" in low and "preview" not in low and "exp" not in low:
+        if "flash-lite" in low and "preview" not in low and "exp" not in low:
             ranked.append(n)
-    # 2. Preview/experimental Flash models
     for n in valid:
         low = n.lower()
-        if "flash" in low and n not in ranked:
+        if "flash-lite" in low and n not in ranked:
             ranked.append(n)
-    # 3. Remaining lightweight models
+    for n in valid:
+        low = n.lower()
+        if "flash" in low and "preview" not in low and "exp" not in low and n not in ranked:
+            ranked.append(n)
     for n in valid:
         if n not in ranked:
             ranked.append(n)
@@ -67,27 +72,34 @@ def get_candidate_gemini_models():
     return ranked
 
 
+def _post_gemini(url, payload):
+    return requests.post(url, json=payload, timeout=(10, 30))
+
+
 def generate_rhyme_script():
     candidates = get_candidate_gemini_models()
     topic_hint = (
         f"Topic: {CUSTOM_TOPIC}"
         if CUSTOM_TOPIC
-        else "Pick a fresh, super catchy, joyful kids nursery rhyme topic (e.g., friendly animals, counting stars, little train, rainbow colors, brushing teeth, rainy day fun)."
+        else "Pick a super joyful, catchy toddler nursery rhyme topic in ChuChu TV style (e.g., happy jumping animals, rainbow colors, little yellow bus, counting stars, brushing teeth, rainy day puddles)."
     )
     prompt = f"""
-You are an expert children's nursery rhyme creator for YouTube Kids.
+You are a senior creative director for ChuChu TV and Cocomelon 3D kids nursery rhymes.
 {topic_hint}
 
-Create an original, musical, easy-to-sing kids nursery rhyme divided into 5 short scenes (stanzas).
+Create an ultra-catchy, musical, repetitive toddler nursery rhyme divided into 5 joyful scenes.
+First define ONE consistent main character setup (a cute chubby toddler with big shiny eyes, rosy cheeks, colorful outfit, plus a cute animal friend) so the exact same character appears in every scene.
+
 Return ONLY valid JSON with this exact structure:
 {{
-  "title": "Catchy YouTube Title for Kids Rhyme",
-  "description": "Engaging YouTube description with full rhyme lyrics",
-  "tags": ["kids rhyme", "nursery rhymes", "kids song"],
+  "title": "Catchy YouTube Kids Title | Nursery Rhymes & Kids Songs",
+  "character_sheet": "Detailed visual description of the consistent 3D toddler character and animal companion (hair, outfit colors, shoes, expression)",
+  "description": "Engaging YouTube Kids description with full rhyme lyrics",
+  "tags": ["chuchu tv style", "nursery rhymes", "kids songs", "3d animation", "toddlers"],
   "scenes": [
     {{
-      "lyrics": "Two to four short rhyming lines for this scene",
-      "image_prompt": "Vibrant 3D Pixar-style children's book illustration, bright cheerful colors, cute expressive characters, soft studio lighting, no text, landscape composition, describing this exact scene"
+      "lyrics": "Two to four short, bouncy, rhythmic rhyming lines for toddlers",
+      "scene_action": "Describe what the consistent main character is happily doing in this scene, set in a bright candy-colored 3D world"
     }}
   ]
 }}
@@ -98,25 +110,30 @@ Return ONLY valid JSON with this exact structure:
     }
 
     last_err = None
-    for model_name in candidates[:4]:
-        for attempt in range(1, 3):
-            try:
-                log(f"Trying Gemini model: {model_name} (attempt {attempt})...")
-                url = f"https://generativelanguage.googleapis.com/v1beta/{model_name}:generateContent?key={GEMINI_API_KEY}"
-                res = requests.post(url, json=payload, timeout=35)
-                if res.status_code in (429, 500, 502, 503, 504):
-                    log(f"Server busy ({res.status_code}) on {model_name}, switching...")
-                    last_err = f"{res.status_code}: {res.text[:150]}"
-                    time.sleep(3)
-                    continue
-                res.raise_for_status()
-                raw_text = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-                raw_text = re.sub(r"^```json\s*|\s*```$", "", raw_text)
-                return json.loads(raw_text)
-            except Exception as e:
-                log(f"Error with {model_name}: {e}")
-                last_err = e
+    for model_name in candidates[:5]:
+        log(f"Trying Gemini model: {model_name}...")
+        url = f"https://generativelanguage.googleapis.com/v1beta/{model_name}:generateContent?key={GEMINI_API_KEY}"
+        executor = ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(_post_gemini, url, payload)
+        try:
+            res = future.result(timeout=40)
+            if res.status_code in (429, 500, 502, 503, 504):
+                log(f"Server busy ({res.status_code}) on {model_name}, switching...")
+                last_err = f"{res.status_code}: {res.text[:150]}"
                 time.sleep(2)
+                continue
+            res.raise_for_status()
+            raw_text = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+            raw_text = re.sub(r"^```json\s*|\s*```$", "", raw_text)
+            return json.loads(raw_text)
+        except FuturesTimeoutError:
+            log(f"Hard timeout (40s) on {model_name}, switching to next model...")
+            last_err = f"Timeout on {model_name}"
+        except Exception as e:
+            log(f"Error with {model_name}: {e}")
+            last_err = e
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
     raise RuntimeError(f"All Gemini models failed. Last error: {last_err}")
 
@@ -126,12 +143,12 @@ async def create_tts_audio(text, out_path):
     last_err = None
     for voice in voices:
         try:
-            log(f"Generating voiceover ({voice})...")
+            log(f"Generating lively toddler voiceover ({voice})...")
             communicate = edge_tts.Communicate(
                 text=text,
                 voice=voice,
-                rate="-5%",
-                pitch="+4Hz",
+                rate="-3%",
+                pitch="+8Hz",
             )
             await asyncio.wait_for(communicate.save(out_path), timeout=25)
             return
@@ -140,6 +157,34 @@ async def create_tts_audio(text, out_path):
             last_err = e
             await asyncio.sleep(2)
     raise RuntimeError(f"TTS failed after retries: {last_err}")
+
+
+def create_nursery_bgm(duration_sec, wav_path):
+    sample_rate = 44100
+    total_samples = int(duration_sec * sample_rate)
+    notes = [523.25, 659.25, 783.99, 659.25, 880.00, 783.99, 659.25, 587.33]
+    note_len = int(0.45 * sample_rate)
+    buf = bytearray()
+
+    for i in range(total_samples):
+        note_idx = (i // note_len) % len(notes)
+        pos = (i % note_len) / note_len
+        freq = notes[note_idx]
+        t = i / sample_rate
+
+        attack = min(1.0, pos / 0.05)
+        decay = math.exp(-3.2 * pos)
+        env = attack * decay
+
+        wave_val = 0.75 * math.sin(2 * math.pi * freq * t) + 0.25 * math.sin(2 * math.pi * (freq * 2) * t)
+        sample = int(max(-32767, min(32767, wave_val * env * 12000)))
+        buf.extend(struct.pack("<hh", sample, sample))
+
+    with wave.open(wav_path, "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(bytes(buf))
 
 
 def get_audio_duration(audio_path):
@@ -157,14 +202,17 @@ def get_audio_duration(audio_path):
     return float(out)
 
 
-def generate_scene_image(prompt, clean_img_path):
+def generate_scene_image(character_sheet, scene_action, clean_img_path):
     headers = {"Authorization": f"Bearer {CF_API_TOKEN}"}
     styled_prompt = (
-        f"{prompt}, 3D Pixar Disney animation style, ultra cute, bright happy colors, "
-        "high detail, kid-friendly, 16:9 widescreen, no text, no watermarks"
+        f"ChuChu TV and Cocomelon 3D animation style, {character_sheet}, {scene_action}, "
+        "cute chubby toddler proportions with big glossy expressive eyes and rosy cheeks, "
+        "ultra-bright saturated candy colors, lush sunny 3D playland background, soft global illumination, "
+        "Octane 3D render, stylized Pixar Disney kids show aesthetic, joyful smiling faces, "
+        "16:9 widescreen, no text, no watermarks"
     )
 
-    log("Generating image with Cloudflare Flux...")
+    log("Generating 3D ChuChu TV style image...")
     flux_url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-1-schnell"
     try:
         res = requests.post(
@@ -184,7 +232,6 @@ def generate_scene_image(prompt, clean_img_path):
     except Exception as e:
         log(f"Flux fallback triggered: {e}")
 
-    log("Generating image with SDXL Lightning...")
     sdxl_url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/@cf/bytedance/stable-diffusion-xl-lightning"
     res2 = requests.post(
         sdxl_url,
@@ -213,39 +260,30 @@ def add_subtitle_overlay(clean_img_path, lyrics, captioned_img_path):
     img = Image.open(clean_img_path).convert("RGBA")
     overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
-    font = load_font(34)
+    font = load_font(38)
 
     lines = []
     for raw_line in lyrics.splitlines():
-        wrapped = textwrap.wrap(raw_line.strip(), width=46)
+        wrapped = textwrap.wrap(raw_line.strip(), width=44)
         lines.extend(wrapped if wrapped else [""])
     text_block = "\n".join(lines[:4])
 
-    bbox = draw.multiline_textbbox((0, 0), text_block, font=font, align="center", spacing=8)
-    text_w = bbox[2] - bbox[0]
-    text_h = bbox[3] - bbox[1]
-
-    pad_x, pad_y = 36, 20
-    box_w = min(1200, text_w + pad_x * 2)
-    box_h = text_h + pad_y * 2
-    box_x = (1280 - box_w) // 2
-    box_y = 720 - box_h - 32
-
-    draw.rounded_rectangle(
-        [box_x, box_y, box_x + box_w, box_y + box_h],
-        radius=22,
-        fill=(15, 23, 42, 205),
-        outline=(250, 204, 21, 230),
-        width=3,
+    bbox = draw.multiline_textbbox(
+        (0, 0), text_block, font=font, align="center", spacing=10, stroke_width=5
     )
+    text_h = bbox[3] - bbox[1]
+    y_pos = 720 - text_h - 38
+
     draw.multiline_text(
-        (640, box_y + pad_y),
+        (640, y_pos),
         text_block,
         font=font,
-        fill=(255, 255, 255, 255),
+        fill=(255, 242, 50, 255),
+        stroke_width=5,
+        stroke_fill=(35, 20, 85, 255),
         anchor="ma",
         align="center",
-        spacing=8,
+        spacing=10,
     )
 
     combined = Image.alpha_composite(img, overlay).convert("RGB")
@@ -256,25 +294,30 @@ def create_thumbnail(clean_img_path, title, thumb_path):
     img = Image.open(clean_img_path).convert("RGBA")
     overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
-    font = load_font(52)
+    font = load_font(54)
 
-    wrapped_title = "\n".join(textwrap.wrap(title.upper(), width=26)[:2])
-    bbox = draw.multiline_textbbox((0, 0), wrapped_title, font=font, align="center", spacing=10)
+    clean_title = title.split("|")[0].strip().upper()
+    wrapped_title = "\n".join(textwrap.wrap(clean_title, width=24)[:2])
+    bbox = draw.multiline_textbbox(
+        (0, 0), wrapped_title, font=font, align="center", spacing=10, stroke_width=6
+    )
     text_h = bbox[3] - bbox[1]
     box_h = text_h + 44
 
     draw.rounded_rectangle(
-        [60, 36, 1220, 36 + box_h],
-        radius=26,
-        fill=(220, 38, 38, 225),
+        [70, 32, 1210, 32 + box_h],
+        radius=28,
+        fill=(239, 68, 68, 225),
         outline=(253, 224, 71, 255),
-        width=5,
+        width=6,
     )
     draw.multiline_text(
-        (640, 58),
+        (640, 54),
         wrapped_title,
         font=font,
         fill=(255, 255, 255, 255),
+        stroke_width=4,
+        stroke_fill=(60, 15, 15, 255),
         anchor="ma",
         align="center",
         spacing=10,
@@ -284,15 +327,26 @@ def create_thumbnail(clean_img_path, title, thumb_path):
     combined.save(thumb_path, "PNG")
 
 
-def render_scene_clip(img_path, audio_path, duration, clip_path):
-    log("Rendering scene video clip...")
+def render_scene_clip(img_path, audio_path, bgm_path, duration, clip_path, scene_idx):
+    log(f"Rendering animated 3D clip for scene {scene_idx}...")
     total_dur = duration + 0.6
     frames = max(25, int(total_dur * 25))
-    vf = (
-        f"scale=1600:900,"
-        f"zoompan=z='min(zoom+0.0006,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-        f"d={frames}:s=1280x720:fps=25,format=yuv420p"
+
+    if scene_idx % 3 == 1:
+        zoom_expr = "z='min(zoom+0.0007,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+    elif scene_idx % 3 == 2:
+        zoom_expr = f"z='1.12':x='(iw-iw/zoom)*(on/{frames})':y='ih/2-(ih/zoom/2)'"
+    else:
+        zoom_expr = "z='max(1.14-on*0.0007,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+
+    vf = f"scale=1600:900,zoompan={zoom_expr}:d={frames}:s=1280x720:fps=25,format=yuv420p"
+    filter_complex = (
+        f"[0:v]{vf}[vout];"
+        f"[1:a]apad=whole_dur={total_dur:.2f},volume=1.2[v];"
+        f"[2:a]volume=0.16[m];"
+        f"[v][m]amix=inputs=2:duration=first[aout]"
     )
+
     cmd = [
         "ffmpeg",
         "-y",
@@ -300,10 +354,14 @@ def render_scene_clip(img_path, audio_path, duration, clip_path):
         img_path,
         "-i",
         audio_path,
-        "-vf",
-        vf,
-        "-af",
-        "apad",
+        "-i",
+        bgm_path,
+        "-filter_complex",
+        filter_complex,
+        "-map",
+        "[vout]",
+        "-map",
+        "[aout]",
         "-c:v",
         "libx264",
         "-preset",
@@ -362,9 +420,13 @@ def upload_to_gdrive(folder_name, files_to_upload):
 
 
 async def main():
-    log("1. Generating rhyme script with Gemini...")
+    log("1. Generating ChuChu TV style rhyme script with Gemini...")
     rhyme = generate_rhyme_script()
     title = rhyme["title"]
+    character_sheet = rhyme.get(
+        "character_sheet",
+        "A cute 3-year-old toddler wearing a bright yellow t-shirt, blue denim overalls, and red sneakers, accompanied by a tiny fluffy white puppy",
+    )
     scenes = rhyme["scenes"]
     log(f"Title: {title} ({len(scenes)} scenes)")
 
@@ -374,19 +436,22 @@ async def main():
     for idx, scene in enumerate(scenes, start=1):
         log(f"2. Processing Scene {idx}/{len(scenes)}...")
         audio_path = os.path.join(WORK_DIR, f"scene_{idx}.mp3")
+        bgm_path = os.path.join(WORK_DIR, f"bgm_{idx}.wav")
         clean_img = os.path.join(WORK_DIR, f"scene_{idx}_clean.png")
         captioned_img = os.path.join(WORK_DIR, f"scene_{idx}_sub.png")
         clip_path = os.path.join(WORK_DIR, f"scene_{idx}.mp4")
 
         await create_tts_audio(scene["lyrics"], audio_path)
         dur = get_audio_duration(audio_path)
+        create_nursery_bgm(dur + 1.0, bgm_path)
 
-        generate_scene_image(scene["image_prompt"], clean_img)
+        scene_desc = scene.get("scene_action") or scene.get("image_prompt", "dancing happily in a sunny park")
+        generate_scene_image(character_sheet, scene_desc, clean_img)
         if idx == 1:
             first_clean_img = clean_img
 
         add_subtitle_overlay(clean_img, scene["lyrics"], captioned_img)
-        render_scene_clip(captioned_img, audio_path, dur, clip_path)
+        render_scene_clip(captioned_img, audio_path, bgm_path, dur, clip_path, idx)
         clip_paths.append(clip_path)
 
     log("3. Merging scenes into final MP4...")
@@ -443,3 +508,4 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+    
