@@ -30,6 +30,8 @@ CUSTOM_TOPIC = os.environ.get("RHYME_TOPIC", "").strip()
 WORK_DIR = "build_output"
 os.makedirs(WORK_DIR, exist_ok=True)
 
+_CACHED_CF_MODELS = None
+
 
 def log(msg):
     print(msg, flush=True)
@@ -202,6 +204,47 @@ def get_audio_duration(audio_path):
     return float(out)
 
 
+def get_cloudflare_image_models():
+    global _CACHED_CF_MODELS
+    if _CACHED_CF_MODELS is not None:
+        return _CACHED_CF_MODELS
+
+    headers = {"Authorization": f"Bearer {CF_API_TOKEN}"}
+    blocked = ("inpainting", "img2img", "lightning", "controlnet", "depth", "canny")
+    discovered = []
+    try:
+        search_url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/models/search?task=Text-to-Image"
+        res = requests.get(search_url, headers=headers, timeout=20)
+        if res.status_code == 200:
+            for item in res.json().get("result", []):
+                name = item.get("name", "")
+                if name and not any(b in name.lower() for b in blocked):
+                    discovered.append(name)
+    except Exception as e:
+        log(f"CF model search warning: {e}")
+
+    fallback = [
+        "@cf/black-forest-labs/flux-1-schnell",
+        "@cf/leonardo/phoenix-1.0",
+        "@cf/leonardo/lucid-origin",
+        "@cf/stabilityai/stable-diffusion-xl-base-1.0",
+        "@cf/lykon/dreamshaper-8-lcm",
+    ]
+
+    ranked = []
+    for kw in ("flux", "phoenix", "lucid", "xl-base", "dreamshaper", "cf/"):
+        for m in discovered:
+            if kw in m.lower() and m not in ranked:
+                ranked.append(m)
+    for m in fallback:
+        if m not in ranked:
+            ranked.append(m)
+
+    _CACHED_CF_MODELS = ranked
+    log(f"Available CF image models: {ranked[:4]}")
+    return ranked
+
+
 def generate_scene_image(character_sheet, scene_action, clean_img_path):
     headers = {"Authorization": f"Bearer {CF_API_TOKEN}"}
     styled_prompt = (
@@ -212,37 +255,45 @@ def generate_scene_image(character_sheet, scene_action, clean_img_path):
         "16:9 widescreen, no text, no watermarks"
     )
 
-    log("Generating 3D ChuChu TV style image...")
-    flux_url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-1-schnell"
-    try:
-        res = requests.post(
-            flux_url,
-            headers=headers,
-            json={"prompt": styled_prompt, "num_steps": 4},
-            timeout=45,
-        )
-        if res.status_code == 200 and "application/json" in res.headers.get("Content-Type", ""):
-            data = res.json()
-            b64_img = data.get("result", {}).get("image")
-            if b64_img:
-                img = Image.open(BytesIO(base64.b64decode(b64_img))).convert("RGB")
-                img = img.resize((1280, 720), Image.Resampling.LANCZOS)
-                img.save(clean_img_path, "PNG")
-                return
-    except Exception as e:
-        log(f"Flux fallback triggered: {e}")
+    models = get_cloudflare_image_models()
+    last_err = None
 
-    sdxl_url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/@cf/bytedance/stable-diffusion-xl-lightning"
-    res2 = requests.post(
-        sdxl_url,
-        headers=headers,
-        json={"prompt": styled_prompt},
-        timeout=45,
-    )
-    res2.raise_for_status()
-    img = Image.open(BytesIO(res2.content)).convert("RGB")
-    img = img.resize((1280, 720), Image.Resampling.LANCZOS)
-    img.save(clean_img_path, "PNG")
+    for model in models[:5]:
+        try:
+            log(f"Generating 3D image with {model}...")
+            url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{model}"
+            res = requests.post(
+                url,
+                headers=headers,
+                json={"prompt": styled_prompt},
+                timeout=60,
+            )
+            if res.status_code != 200:
+                log(f"Model {model} returned {res.status_code}: {res.text[:180]}")
+                last_err = f"{model} -> {res.status_code}: {res.text[:180]}"
+                continue
+
+            ctype = res.headers.get("Content-Type", "").lower()
+            if "application/json" in ctype:
+                data = res.json()
+                result = data.get("result", {})
+                b64_img = result.get("image") if isinstance(result, dict) else None
+                if not b64_img:
+                    log(f"Model {model} returned JSON without image field.")
+                    continue
+                img_bytes = base64.b64decode(b64_img)
+            else:
+                img_bytes = res.content
+
+            img = Image.open(BytesIO(img_bytes)).convert("RGB")
+            img = img.resize((1280, 720), Image.Resampling.LANCZOS)
+            img.save(clean_img_path, "PNG")
+            return
+        except Exception as e:
+            log(f"Error with {model}: {e}")
+            last_err = e
+
+    raise RuntimeError(f"All Cloudflare image models failed. Last error: {last_err}")
 
 
 def load_font(size):
@@ -508,4 +559,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-    
