@@ -27,7 +27,38 @@ WORK_DIR = "build_output"
 os.makedirs(WORK_DIR, exist_ok=True)
 
 
+def get_working_gemini_model():
+    list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
+    res = requests.get(list_url, timeout=30)
+    res.raise_for_status()
+    models = res.json().get("models", [])
+    valid = []
+    for m in models:
+        name = m.get("name", "")
+        methods = m.get("supportedGenerationMethods", [])
+        low = name.lower()
+        if (
+            "generateContent" in methods
+            and "gemini" in low
+            and "embedding" not in low
+            and "image" not in low
+            and "tts" not in low
+            and "vision" not in low
+        ):
+            valid.append(name)
+
+    for kw in ["gemini-3", "gemini-2.5-flash", "flash", "gemini"]:
+        for name in valid:
+            if kw in name.lower():
+                return name if name.startswith("models/") else f"models/{name}"
+    if valid:
+        return valid[0] if valid[0].startswith("models/") else f"models/{valid[0]}"
+    raise RuntimeError("No compatible Gemini text model found for this API key.")
+
+
 def generate_rhyme_script():
+    model_name = get_working_gemini_model()
+    print(f"Using Gemini model: {model_name}")
     topic_hint = (
         f"Topic: {CUSTOM_TOPIC}"
         if CUSTOM_TOPIC
@@ -51,7 +82,7 @@ Return ONLY valid JSON with this exact structure:
   ]
 }}
 """
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/{model_name}:generateContent?key={GEMINI_API_KEY}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json"},
@@ -95,7 +126,6 @@ def generate_scene_image(prompt, clean_img_path):
         "high detail, kid-friendly, 16:9 widescreen, no text, no watermarks"
     )
 
-    # Primary: Flux-1-Schnell
     flux_url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-1-schnell"
     res = requests.post(
         flux_url,
@@ -112,7 +142,6 @@ def generate_scene_image(prompt, clean_img_path):
             img.save(clean_img_path, "PNG")
             return
 
-    # Fallback: SDXL Lightning
     sdxl_url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/@cf/bytedance/stable-diffusion-xl-lightning"
     res2 = requests.post(
         sdxl_url,
