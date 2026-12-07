@@ -27,38 +27,49 @@ WORK_DIR = "build_output"
 os.makedirs(WORK_DIR, exist_ok=True)
 
 
-def get_working_gemini_model():
+def get_candidate_gemini_models():
     list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
     res = requests.get(list_url, timeout=30)
     res.raise_for_status()
     models = res.json().get("models", [])
     valid = []
+    blocked = ("embedding", "image", "tts", "vision", "audio", "robotics", "computer-use")
     for m in models:
         name = m.get("name", "")
         methods = m.get("supportedGenerationMethods", [])
         low = name.lower()
-        if (
-            "generateContent" in methods
-            and "gemini" in low
-            and "embedding" not in low
-            and "image" not in low
-            and "tts" not in low
-            and "vision" not in low
-        ):
-            valid.append(name)
+        if "generateContent" in methods and "gemini" in low and not any(b in low for b in blocked):
+            full_name = name if name.startswith("models/") else f"models/{name}"
+            valid.append(full_name)
 
-    for kw in ["gemini-3", "gemini-2.5-flash", "flash", "gemini"]:
-        for name in valid:
-            if kw in name.lower():
-                return name if name.startswith("models/") else f"models/{name}"
-    if valid:
-        return valid[0] if valid[0].startswith("models/") else f"models/{valid[0]}"
-    raise RuntimeError("No compatible Gemini text model found for this API key.")
+    ranked = []
+    # 1. Stable Flash models first (no preview/exp)
+    for n in valid:
+        low = n.lower()
+        if "flash" in low and "preview" not in low and "exp" not in low:
+            ranked.append(n)
+    # 2. Other stable Gemini models
+    for n in valid:
+        low = n.lower()
+        if "preview" not in low and "exp" not in low and n not in ranked:
+            ranked.append(n)
+    # 3. Preview/experimental Flash models as fallback
+    for n in valid:
+        low = n.lower()
+        if "flash" in low and n not in ranked:
+            ranked.append(n)
+    # 4. Any remaining models
+    for n in valid:
+        if n not in ranked:
+            ranked.append(n)
+
+    if not ranked:
+        raise RuntimeError("No compatible Gemini text model found for this API key.")
+    return ranked
 
 
 def generate_rhyme_script():
-    model_name = get_working_gemini_model()
-    print(f"Using Gemini model: {model_name}")
+    candidates = get_candidate_gemini_models()
     topic_hint = (
         f"Topic: {CUSTOM_TOPIC}"
         if CUSTOM_TOPIC
@@ -82,16 +93,33 @@ Return ONLY valid JSON with this exact structure:
   ]
 }}
 """
-    url = f"https://generativelanguage.googleapis.com/v1beta/{model_name}:generateContent?key={GEMINI_API_KEY}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json"},
     }
-    res = requests.post(url, json=payload, timeout=60)
-    res.raise_for_status()
-    raw_text = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-    raw_text = re.sub(r"^```json\s*|\s*```$", "", raw_text)
-    return json.loads(raw_text)
+
+    last_err = None
+    for model_name in candidates[:6]:
+        for attempt in range(1, 3):
+            try:
+                print(f"Trying Gemini model: {model_name} (attempt {attempt})...")
+                url = f"https://generativelanguage.googleapis.com/v1beta/{model_name}:generateContent?key={GEMINI_API_KEY}"
+                res = requests.post(url, json=payload, timeout=60)
+                if res.status_code in (429, 500, 502, 503, 504):
+                    print(f"Server busy ({res.status_code}) on {model_name}, retrying...")
+                    last_err = f"{res.status_code}: {res.text[:200]}"
+                    time.sleep(5)
+                    continue
+                res.raise_for_status()
+                raw_text = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                raw_text = re.sub(r"^```json\s*|\s*```$", "", raw_text)
+                return json.loads(raw_text)
+            except Exception as e:
+                print(f"Error with {model_name}: {e}")
+                last_err = e
+                time.sleep(3)
+
+    raise RuntimeError(f"All Gemini models failed. Last error: {last_err}")
 
 
 async def create_tts_audio(text, out_path):
@@ -397,3 +425,4 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+        
