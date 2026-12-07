@@ -7,7 +7,7 @@ import asyncio
 import textwrap
 import subprocess
 from io import BytesIO
-from datetime import datetime
+from datetime import datetime, timezone
 
 import requests
 import edge_tts
@@ -27,13 +27,17 @@ WORK_DIR = "build_output"
 os.makedirs(WORK_DIR, exist_ok=True)
 
 
+def log(msg):
+    print(msg, flush=True)
+
+
 def get_candidate_gemini_models():
     list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
-    res = requests.get(list_url, timeout=30)
+    res = requests.get(list_url, timeout=20)
     res.raise_for_status()
     models = res.json().get("models", [])
     valid = []
-    blocked = ("embedding", "image", "tts", "vision", "audio", "robotics", "computer-use")
+    blocked = ("embedding", "image", "tts", "vision", "audio", "robotics", "computer-use", "pro", "thinking", "research")
     for m in models:
         name = m.get("name", "")
         methods = m.get("supportedGenerationMethods", [])
@@ -43,28 +47,23 @@ def get_candidate_gemini_models():
             valid.append(full_name)
 
     ranked = []
-    # 1. Stable Flash models first (no preview/exp)
+    # 1. Stable Flash models first
     for n in valid:
         low = n.lower()
         if "flash" in low and "preview" not in low and "exp" not in low:
             ranked.append(n)
-    # 2. Other stable Gemini models
-    for n in valid:
-        low = n.lower()
-        if "preview" not in low and "exp" not in low and n not in ranked:
-            ranked.append(n)
-    # 3. Preview/experimental Flash models as fallback
+    # 2. Preview/experimental Flash models
     for n in valid:
         low = n.lower()
         if "flash" in low and n not in ranked:
             ranked.append(n)
-    # 4. Any remaining models
+    # 3. Remaining lightweight models
     for n in valid:
         if n not in ranked:
             ranked.append(n)
 
     if not ranked:
-        raise RuntimeError("No compatible Gemini text model found for this API key.")
+        raise RuntimeError("No fast Gemini model found for this API key.")
     return ranked
 
 
@@ -99,37 +98,48 @@ Return ONLY valid JSON with this exact structure:
     }
 
     last_err = None
-    for model_name in candidates[:6]:
+    for model_name in candidates[:4]:
         for attempt in range(1, 3):
             try:
-                print(f"Trying Gemini model: {model_name} (attempt {attempt})...")
+                log(f"Trying Gemini model: {model_name} (attempt {attempt})...")
                 url = f"https://generativelanguage.googleapis.com/v1beta/{model_name}:generateContent?key={GEMINI_API_KEY}"
-                res = requests.post(url, json=payload, timeout=60)
+                res = requests.post(url, json=payload, timeout=35)
                 if res.status_code in (429, 500, 502, 503, 504):
-                    print(f"Server busy ({res.status_code}) on {model_name}, retrying...")
-                    last_err = f"{res.status_code}: {res.text[:200]}"
-                    time.sleep(5)
+                    log(f"Server busy ({res.status_code}) on {model_name}, switching...")
+                    last_err = f"{res.status_code}: {res.text[:150]}"
+                    time.sleep(3)
                     continue
                 res.raise_for_status()
                 raw_text = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                 raw_text = re.sub(r"^```json\s*|\s*```$", "", raw_text)
                 return json.loads(raw_text)
             except Exception as e:
-                print(f"Error with {model_name}: {e}")
+                log(f"Error with {model_name}: {e}")
                 last_err = e
-                time.sleep(3)
+                time.sleep(2)
 
     raise RuntimeError(f"All Gemini models failed. Last error: {last_err}")
 
 
 async def create_tts_audio(text, out_path):
-    communicate = edge_tts.Communicate(
-        text=text,
-        voice="en-US-AnaNeural",
-        rate="-5%",
-        pitch="+4Hz",
-    )
-    await communicate.save(out_path)
+    voices = ["en-US-AnaNeural", "en-US-JennyNeural", "en-US-AriaNeural"]
+    last_err = None
+    for voice in voices:
+        try:
+            log(f"Generating voiceover ({voice})...")
+            communicate = edge_tts.Communicate(
+                text=text,
+                voice=voice,
+                rate="-5%",
+                pitch="+4Hz",
+            )
+            await asyncio.wait_for(communicate.save(out_path), timeout=25)
+            return
+        except Exception as e:
+            log(f"TTS retry ({voice}): {e}")
+            last_err = e
+            await asyncio.sleep(2)
+    raise RuntimeError(f"TTS failed after retries: {last_err}")
 
 
 def get_audio_duration(audio_path):
@@ -143,7 +153,7 @@ def get_audio_duration(audio_path):
         "default=noprint_wrappers=1:nokey=1",
         audio_path,
     ]
-    out = subprocess.check_output(cmd, text=True).strip()
+    out = subprocess.check_output(cmd, text=True, timeout=15).strip()
     return float(out)
 
 
@@ -154,28 +164,33 @@ def generate_scene_image(prompt, clean_img_path):
         "high detail, kid-friendly, 16:9 widescreen, no text, no watermarks"
     )
 
+    log("Generating image with Cloudflare Flux...")
     flux_url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-1-schnell"
-    res = requests.post(
-        flux_url,
-        headers=headers,
-        json={"prompt": styled_prompt, "num_steps": 4},
-        timeout=90,
-    )
-    if res.status_code == 200 and "application/json" in res.headers.get("Content-Type", ""):
-        data = res.json()
-        b64_img = data.get("result", {}).get("image")
-        if b64_img:
-            img = Image.open(BytesIO(base64.b64decode(b64_img))).convert("RGB")
-            img = img.resize((1280, 720), Image.Resampling.LANCZOS)
-            img.save(clean_img_path, "PNG")
-            return
+    try:
+        res = requests.post(
+            flux_url,
+            headers=headers,
+            json={"prompt": styled_prompt, "num_steps": 4},
+            timeout=45,
+        )
+        if res.status_code == 200 and "application/json" in res.headers.get("Content-Type", ""):
+            data = res.json()
+            b64_img = data.get("result", {}).get("image")
+            if b64_img:
+                img = Image.open(BytesIO(base64.b64decode(b64_img))).convert("RGB")
+                img = img.resize((1280, 720), Image.Resampling.LANCZOS)
+                img.save(clean_img_path, "PNG")
+                return
+    except Exception as e:
+        log(f"Flux fallback triggered: {e}")
 
+    log("Generating image with SDXL Lightning...")
     sdxl_url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/@cf/bytedance/stable-diffusion-xl-lightning"
     res2 = requests.post(
         sdxl_url,
         headers=headers,
         json={"prompt": styled_prompt},
-        timeout=90,
+        timeout=45,
     )
     res2.raise_for_status()
     img = Image.open(BytesIO(res2.content)).convert("RGB")
@@ -270,11 +285,12 @@ def create_thumbnail(clean_img_path, title, thumb_path):
 
 
 def render_scene_clip(img_path, audio_path, duration, clip_path):
+    log("Rendering scene video clip...")
     total_dur = duration + 0.6
     frames = max(25, int(total_dur * 25))
     vf = (
-        f"scale=2560:1440,"
-        f"zoompan=z='min(zoom+0.0007,1.15)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+        f"scale=1600:900,"
+        f"zoompan=z='min(zoom+0.0006,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
         f"d={frames}:s=1280x720:fps=25,format=yuv420p"
     )
     cmd = [
@@ -291,9 +307,11 @@ def render_scene_clip(img_path, audio_path, duration, clip_path):
         "-c:v",
         "libx264",
         "-preset",
-        "fast",
+        "ultrafast",
         "-crf",
         "23",
+        "-threads",
+        "0",
         "-c:a",
         "aac",
         "-b:a",
@@ -306,7 +324,7 @@ def render_scene_clip(img_path, audio_path, duration, clip_path):
         f"{total_dur:.2f}",
         clip_path,
     ]
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, timeout=90)
 
 
 def upload_to_gdrive(folder_name, files_to_upload):
@@ -333,28 +351,28 @@ def upload_to_gdrive(folder_name, files_to_upload):
             "name": os.path.basename(local_path),
             "parents": [target_folder_id],
         }
-        media = MediaFileUpload(local_path, mimetype=mime_type, resumable=True)
+        media = MediaFileUpload(local_path, mimetype=mime_type, resumable=False)
         service.files().create(
             body=file_meta,
             media_body=media,
             fields="id",
             supportsAllDrives=True,
         ).execute()
-        print(f"Uploaded: {os.path.basename(local_path)}")
+        log(f"Uploaded: {os.path.basename(local_path)}")
 
 
 async def main():
-    print("1. Generating rhyme script with Gemini...")
+    log("1. Generating rhyme script with Gemini...")
     rhyme = generate_rhyme_script()
     title = rhyme["title"]
     scenes = rhyme["scenes"]
-    print(f"Title: {title} ({len(scenes)} scenes)")
+    log(f"Title: {title} ({len(scenes)} scenes)")
 
     clip_paths = []
     first_clean_img = None
 
     for idx, scene in enumerate(scenes, start=1):
-        print(f"2. Processing Scene {idx}/{len(scenes)}...")
+        log(f"2. Processing Scene {idx}/{len(scenes)}...")
         audio_path = os.path.join(WORK_DIR, f"scene_{idx}.mp3")
         clean_img = os.path.join(WORK_DIR, f"scene_{idx}_clean.png")
         captioned_img = os.path.join(WORK_DIR, f"scene_{idx}_sub.png")
@@ -370,9 +388,8 @@ async def main():
         add_subtitle_overlay(clean_img, scene["lyrics"], captioned_img)
         render_scene_clip(captioned_img, audio_path, dur, clip_path)
         clip_paths.append(clip_path)
-        time.sleep(1)
 
-    print("3. Merging scenes into final MP4...")
+    log("3. Merging scenes into final MP4...")
     concat_list_path = os.path.join(WORK_DIR, "concat.txt")
     with open(concat_list_path, "w", encoding="utf-8") as f:
         for cp in clip_paths:
@@ -394,6 +411,7 @@ async def main():
             final_video,
         ],
         check=True,
+        timeout=60,
     )
 
     thumb_path = os.path.join(WORK_DIR, "thumbnail.png")
@@ -407,9 +425,9 @@ async def main():
         f.write(f"LYRICS:\n{all_lyrics}\n\n")
         f.write(f"TAGS:\n{', '.join(rhyme.get('tags', []))}\n")
 
-    print("4. Uploading to Google Drive...")
+    log("4. Uploading to Google Drive...")
     safe_title = re.sub(r"[^a-zA-Z0-9_-]+", "_", title)[:40].strip("_")
-    timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M")
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
     folder_name = f"{timestamp}_{safe_title}"
 
     upload_to_gdrive(
@@ -420,9 +438,8 @@ async def main():
             (meta_path, "text/plain"),
         ],
     )
-    print("All done! Video uploaded to Google Drive.")
+    log("All done! Video uploaded to Google Drive.")
 
 
 if __name__ == "__main__":
     asyncio.run(main())
-        
