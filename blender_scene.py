@@ -14,9 +14,9 @@ CONFIG_PATH = argv[0]
 with open(CONFIG_PATH, "r", encoding="utf-8") as f:
     CFG = json.load(f)
 
-FPS = int(CFG.get("fps", 20))
+FPS = int(CFG.get("fps", 15))
 DURATION = float(CFG.get("duration", 5.0))
-TOTAL_FRAMES = max(20, int(DURATION * FPS))
+TOTAL_FRAMES = max(15, int(DURATION * FPS))
 ACTION = CFG.get("action", "jump_wave")
 SCENE_IDX = int(CFG.get("scene_idx", 1))
 OUT_FRAME_PREFIX = CFG["out_frame_prefix"]
@@ -52,7 +52,7 @@ def make_material(name, color, roughness=0.35, specular=0.45, emission_strength=
     return mat
 
 
-def smooth_and_subsurf(obj, levels=2):
+def smooth_and_subsurf(obj, levels=1):
     if obj.data and hasattr(obj.data, "polygons"):
         for poly in obj.data.polygons:
             poly.use_smooth = True
@@ -62,7 +62,7 @@ def smooth_and_subsurf(obj, levels=2):
         mod.render_levels = levels
 
 
-def create_sphere(name, loc, scale, mat, parent=None, subsurf=2):
+def create_sphere(name, loc, scale, mat, parent=None, subsurf=1):
     bpy.ops.mesh.primitive_uv_sphere_add(segments=24, ring_count=16, location=loc)
     obj = bpy.context.active_object
     obj.name = name
@@ -74,7 +74,7 @@ def create_sphere(name, loc, scale, mat, parent=None, subsurf=2):
     return obj
 
 
-def create_cylinder(name, loc, scale, rot, mat, parent=None, subsurf=1):
+def create_cylinder(name, loc, scale, rot, mat, parent=None, subsurf=0):
     bpy.ops.mesh.primitive_cylinder_add(vertices=20, location=loc, rotation=rot)
     obj = bpy.context.active_object
     obj.name = name
@@ -87,12 +87,12 @@ def create_cylinder(name, loc, scale, rot, mat, parent=None, subsurf=1):
 
 
 def create_cone(name, loc, scale, rot, mat, parent=None):
-    bpy.ops.mesh.primitive_cone_add(vertices=20, location=loc, rotation=rot)
+    bpy.ops.mesh.primitive_cone_add(vertices=18, location=loc, rotation=rot)
     obj = bpy.context.active_object
     obj.name = name
     obj.scale = scale
     obj.data.materials.append(mat)
-    smooth_and_subsurf(obj, 1)
+    smooth_and_subsurf(obj, 0)
     if parent:
         obj.parent = parent
     return obj
@@ -106,19 +106,21 @@ def setup_world_and_lights():
     bg = world.node_tree.nodes.get("Background")
     if bg:
         bg.inputs["Color"].default_value = (0.42, 0.78, 1.0, 1.0)
-        bg.inputs["Strength"].default_value = 1.15
+        bg.inputs["Strength"].default_value = 1.25
 
     bpy.ops.object.light_add(type="SUN", location=(6.0, -6.0, 10.0))
     sun = bpy.context.active_object
-    sun.data.energy = 3.2
+    sun.data.energy = 3.0
     sun.data.color = (1.0, 0.97, 0.90)
+    sun.data.use_shadow = False
     sun.rotation_euler = (math.radians(48), math.radians(15), math.radians(35))
 
     bpy.ops.object.light_add(type="AREA", location=(-5.0, -4.0, 5.0))
     fill = bpy.context.active_object
-    fill.data.energy = 180.0
+    fill.data.energy = 160.0
     fill.data.size = 6.0
     fill.data.color = (0.85, 0.93, 1.0)
+    fill.data.use_shadow = False
     fill.rotation_euler = (math.radians(65), 0.0, math.radians(-40))
 
 
@@ -126,19 +128,19 @@ def build_environment():
     grass_mat = make_material("GrassMat", (0.22, 0.78, 0.28, 1.0), roughness=0.65)
     hill_mat = make_material("HillMat", (0.16, 0.68, 0.24, 1.0), roughness=0.7)
     path_mat = make_material("PathMat", (0.98, 0.88, 0.62, 1.0), roughness=0.75)
-    sun_mat = make_material("SunMat", (1.0, 0.85, 0.1, 1.0), roughness=0.2, emission_strength=1.5)
+    sun_mat = make_material("SunMat", (1.0, 0.85, 0.1, 1.0), roughness=0.2, emission_strength=1.4)
     cloud_mat = make_material("CloudMat", (1.0, 1.0, 1.0, 1.0), roughness=0.5, emission_strength=0.25)
     wood_mat = make_material("WoodMat", (0.96, 0.94, 0.88, 1.0), roughness=0.45)
 
-    create_sphere("Ground", (0, 0, -4.8), (18.0, 18.0, 5.0), grass_mat, subsurf=1)
-    create_sphere("HillLeft", (-7.5, 9.5, -1.2), (6.5, 5.0, 3.6), hill_mat, subsurf=1)
-    create_sphere("HillRight", (7.8, 10.5, -1.0), (7.0, 5.5, 4.0), hill_mat, subsurf=1)
-    create_cylinder("StagePad", (0, 0, 0.03), (3.4, 2.6, 0.08), (0, 0, 0), path_mat, subsurf=1)
+    create_sphere("Ground", (0, 0, -4.8), (18.0, 18.0, 5.0), grass_mat, subsurf=0)
+    create_sphere("HillLeft", (-7.5, 9.5, -1.2), (6.5, 5.0, 3.6), hill_mat, subsurf=0)
+    create_sphere("HillRight", (7.8, 10.5, -1.0), (7.0, 5.5, 4.0), hill_mat, subsurf=0)
+    create_cylinder("StagePad", (0, 0, 0.03), (3.4, 2.6, 0.08), (0, 0, 0), path_mat, subsurf=0)
 
     sun_root = bpy.data.objects.new("SmilingSun", None)
     bpy.context.collection.objects.link(sun_root)
     sun_root.location = (4.8, 11.5, 4.4)
-    create_sphere("SunCore", (0, 0, 0), (1.05, 0.4, 1.05), sun_mat, parent=sun_root, subsurf=1)
+    create_sphere("SunCore", (0, 0, 0), (1.05, 0.4, 1.05), sun_mat, parent=sun_root, subsurf=0)
     for r in range(8):
         ang = r * (math.pi / 4.0)
         rx = math.cos(ang) * 1.45
@@ -158,9 +160,9 @@ def build_environment():
         c_root = bpy.data.objects.new(f"Cloud_{idx}", None)
         bpy.context.collection.objects.link(c_root)
         c_root.location = pos
-        create_sphere(f"C_{idx}_1", (0, 0, 0), (1.1, 0.6, 0.7), cloud_mat, parent=c_root, subsurf=1)
-        create_sphere(f"C_{idx}_2", (-0.8, 0.1, -0.1), (0.8, 0.5, 0.55), cloud_mat, parent=c_root, subsurf=1)
-        create_sphere(f"C_{idx}_3", (0.85, 0.1, -0.1), (0.85, 0.5, 0.58), cloud_mat, parent=c_root, subsurf=1)
+        create_sphere(f"C_{idx}_1", (0, 0, 0), (1.1, 0.6, 0.7), cloud_mat, parent=c_root, subsurf=0)
+        create_sphere(f"C_{idx}_2", (-0.8, 0.1, -0.1), (0.8, 0.5, 0.55), cloud_mat, parent=c_root, subsurf=0)
+        create_sphere(f"C_{idx}_3", (0.85, 0.1, -0.1), (0.85, 0.5, 0.58), cloud_mat, parent=c_root, subsurf=0)
         clouds.append(c_root)
 
     flower_colors = [
@@ -179,7 +181,7 @@ def build_environment():
         f_root.location = (fx, fy, 0.05)
         petal_mat = make_material(f"Petal_{idx}", flower_colors[idx % len(flower_colors)], roughness=0.3)
         create_cylinder(f"Stem_{idx}", (0, 0, 0.35), (0.06, 0.06, 0.35), (0, 0, 0), stem_mat, parent=f_root, subsurf=0)
-        create_sphere(f"FCenter_{idx}", (0, -0.05, 0.72), (0.18, 0.12, 0.18), center_mat, parent=f_root, subsurf=1)
+        create_sphere(f"FCenter_{idx}", (0, -0.05, 0.72), (0.18, 0.12, 0.18), center_mat, parent=f_root, subsurf=0)
         for p in range(5):
             ang = p * (2 * math.pi / 5.0)
             create_sphere(
@@ -188,7 +190,7 @@ def build_environment():
                 (0.15, 0.08, 0.15),
                 petal_mat,
                 parent=f_root,
-                subsurf=1,
+                subsurf=0,
             )
 
     for i in range(-6, 7):
@@ -216,63 +218,63 @@ def build_toddler_rig():
     bpy.context.collection.objects.link(root)
     root.location = (-0.65, 0.0, 0.08)
 
-    create_sphere("Torso", (0, 0, 1.15), (0.56, 0.46, 0.62), shirt_mat, parent=root, subsurf=2)
-    create_sphere("Overalls", (0, 0, 0.98), (0.58, 0.48, 0.44), overall_mat, parent=root, subsurf=2)
-    create_sphere("BtnL", (-0.22, -0.43, 1.24), (0.06, 0.04, 0.06), button_mat, parent=root, subsurf=1)
-    create_sphere("BtnR", (0.22, -0.43, 1.24), (0.06, 0.04, 0.06), button_mat, parent=root, subsurf=1)
+    create_sphere("Torso", (0, 0, 1.15), (0.56, 0.46, 0.62), shirt_mat, parent=root, subsurf=1)
+    create_sphere("Overalls", (0, 0, 0.98), (0.58, 0.48, 0.44), overall_mat, parent=root, subsurf=1)
+    create_sphere("BtnL", (-0.22, -0.43, 1.24), (0.06, 0.04, 0.06), button_mat, parent=root, subsurf=0)
+    create_sphere("BtnR", (0.22, -0.43, 1.24), (0.06, 0.04, 0.06), button_mat, parent=root, subsurf=0)
 
     neck_pivot = bpy.data.objects.new("Neck_Pivot", None)
     bpy.context.collection.objects.link(neck_pivot)
     neck_pivot.parent = root
     neck_pivot.location = (0, 0, 1.72)
 
-    create_sphere("Head", (0, 0, 0.52), (0.64, 0.58, 0.60), skin_mat, parent=neck_pivot, subsurf=2)
-    create_sphere("HairBack", (0, 0.12, 0.62), (0.65, 0.56, 0.56), hair_mat, parent=neck_pivot, subsurf=2)
-    create_sphere("HairCurl", (0.05, -0.12, 1.14), (0.20, 0.18, 0.16), hair_mat, parent=neck_pivot, subsurf=2)
+    create_sphere("Head", (0, 0, 0.52), (0.64, 0.58, 0.60), skin_mat, parent=neck_pivot, subsurf=1)
+    create_sphere("HairBack", (0, 0.12, 0.62), (0.65, 0.56, 0.56), hair_mat, parent=neck_pivot, subsurf=1)
+    create_sphere("HairCurl", (0.05, -0.12, 1.14), (0.20, 0.18, 0.16), hair_mat, parent=neck_pivot, subsurf=1)
 
-    create_sphere("EarL", (-0.62, 0.0, 0.50), (0.14, 0.10, 0.16), skin_mat, parent=neck_pivot, subsurf=1)
-    create_sphere("EarR", (0.62, 0.0, 0.50), (0.14, 0.10, 0.16), skin_mat, parent=neck_pivot, subsurf=1)
+    create_sphere("EarL", (-0.62, 0.0, 0.50), (0.14, 0.10, 0.16), skin_mat, parent=neck_pivot, subsurf=0)
+    create_sphere("EarR", (0.62, 0.0, 0.50), (0.14, 0.10, 0.16), skin_mat, parent=neck_pivot, subsurf=0)
 
     eyelids = []
     for side, ex in [("L", -0.23), ("R", 0.23)]:
-        create_sphere(f"EyeW_{side}", (ex, -0.50, 0.58), (0.15, 0.09, 0.17), eye_white, parent=neck_pivot, subsurf=1)
-        create_sphere(f"Pupil_{side}", (ex, -0.56, 0.58), (0.09, 0.06, 0.11), pupil_mat, parent=neck_pivot, subsurf=1)
+        create_sphere(f"EyeW_{side}", (ex, -0.50, 0.58), (0.15, 0.09, 0.17), eye_white, parent=neck_pivot, subsurf=0)
+        create_sphere(f"Pupil_{side}", (ex, -0.56, 0.58), (0.09, 0.06, 0.11), pupil_mat, parent=neck_pivot, subsurf=0)
         create_sphere(f"Glint_{side}", (ex - 0.03, -0.60, 0.62), (0.03, 0.02, 0.03), eye_white, parent=neck_pivot, subsurf=0)
-        lid = create_sphere(f"Eyelid_{side}", (ex, -0.52, 0.58), (0.16, 0.10, 0.01), skin_mat, parent=neck_pivot, subsurf=1)
+        lid = create_sphere(f"Eyelid_{side}", (ex, -0.52, 0.58), (0.16, 0.10, 0.01), skin_mat, parent=neck_pivot, subsurf=0)
         eyelids.append(lid)
 
-    create_sphere("CheekL", (-0.36, -0.47, 0.42), (0.12, 0.06, 0.08), cheek_mat, parent=neck_pivot, subsurf=1)
-    create_sphere("CheekR", (0.36, -0.47, 0.42), (0.12, 0.06, 0.08), cheek_mat, parent=neck_pivot, subsurf=1)
-    create_sphere("Nose", (0, -0.58, 0.46), (0.07, 0.07, 0.06), skin_mat, parent=neck_pivot, subsurf=1)
-    mouth = create_sphere("Mouth", (0, -0.54, 0.30), (0.15, 0.07, 0.08), mouth_mat, parent=neck_pivot, subsurf=1)
+    create_sphere("CheekL", (-0.36, -0.47, 0.42), (0.12, 0.06, 0.08), cheek_mat, parent=neck_pivot, subsurf=0)
+    create_sphere("CheekR", (0.36, -0.47, 0.42), (0.12, 0.06, 0.08), cheek_mat, parent=neck_pivot, subsurf=0)
+    create_sphere("Nose", (0, -0.58, 0.46), (0.07, 0.07, 0.06), skin_mat, parent=neck_pivot, subsurf=0)
+    mouth = create_sphere("Mouth", (0, -0.54, 0.30), (0.15, 0.07, 0.08), mouth_mat, parent=neck_pivot, subsurf=0)
 
     arm_l = bpy.data.objects.new("Arm_Pivot_L", None)
     bpy.context.collection.objects.link(arm_l)
     arm_l.parent = root
     arm_l.location = (-0.54, 0, 1.48)
     create_cylinder("ArmMesh_L", (-0.24, 0, -0.18), (0.13, 0.13, 0.26), (0, math.radians(48), 0), shirt_mat, parent=arm_l)
-    create_sphere("Hand_L", (-0.46, 0, -0.36), (0.14, 0.13, 0.14), skin_mat, parent=arm_l)
+    create_sphere("Hand_L", (-0.46, 0, -0.36), (0.14, 0.13, 0.14), skin_mat, parent=arm_l, subsurf=1)
 
     arm_r = bpy.data.objects.new("Arm_Pivot_R", None)
     bpy.context.collection.objects.link(arm_r)
     arm_r.parent = root
     arm_r.location = (0.54, 0, 1.48)
     create_cylinder("ArmMesh_R", (0.24, 0, -0.18), (0.13, 0.13, 0.26), (0, math.radians(-48), 0), shirt_mat, parent=arm_r)
-    create_sphere("Hand_R", (0.46, 0, -0.36), (0.14, 0.13, 0.14), skin_mat, parent=arm_r)
+    create_sphere("Hand_R", (0.46, 0, -0.36), (0.14, 0.13, 0.14), skin_mat, parent=arm_r, subsurf=1)
 
     leg_l = bpy.data.objects.new("Leg_Pivot_L", None)
     bpy.context.collection.objects.link(leg_l)
     leg_l.parent = root
     leg_l.location = (-0.24, 0, 0.65)
     create_cylinder("LegMesh_L", (0, 0, -0.26), (0.16, 0.16, 0.26), (0, 0, 0), overall_mat, parent=leg_l)
-    create_sphere("Shoe_L", (0, -0.08, -0.54), (0.18, 0.26, 0.13), shoe_mat, parent=leg_l)
+    create_sphere("Shoe_L", (0, -0.08, -0.54), (0.18, 0.26, 0.13), shoe_mat, parent=leg_l, subsurf=1)
 
     leg_r = bpy.data.objects.new("Leg_Pivot_R", None)
     bpy.context.collection.objects.link(leg_r)
     leg_r.parent = root
     leg_r.location = (0.24, 0, 0.65)
     create_cylinder("LegMesh_R", (0, 0, -0.26), (0.16, 0.16, 0.26), (0, 0, 0), overall_mat, parent=leg_r)
-    create_sphere("Shoe_R", (0, -0.08, -0.54), (0.18, 0.26, 0.13), shoe_mat, parent=leg_r)
+    create_sphere("Shoe_R", (0, -0.08, -0.54), (0.18, 0.26, 0.13), shoe_mat, parent=leg_r, subsurf=1)
 
     return {
         "root": root,
@@ -310,27 +312,27 @@ def build_pet_rig():
     pet_root.location = (1.15, 0.25, 0.08)
     pet_root.rotation_euler = (0, 0, math.radians(-18))
 
-    create_sphere("PetBody", (0, 0, 0.45), (0.36, 0.42, 0.38), fur_mat, parent=pet_root)
-    create_sphere("PetHead", (0, -0.18, 0.92), (0.38, 0.36, 0.35), fur_mat, parent=pet_root)
-    create_sphere("PetSnout", (0, -0.48, 0.86), (0.16, 0.14, 0.12), ear_mat, parent=pet_root)
+    create_sphere("PetBody", (0, 0, 0.45), (0.36, 0.42, 0.38), fur_mat, parent=pet_root, subsurf=1)
+    create_sphere("PetHead", (0, -0.18, 0.92), (0.38, 0.36, 0.35), fur_mat, parent=pet_root, subsurf=1)
+    create_sphere("PetSnout", (0, -0.48, 0.86), (0.16, 0.14, 0.12), ear_mat, parent=pet_root, subsurf=0)
 
     for side, ex in [("L", -0.15), ("R", 0.15)]:
-        create_sphere(f"PetEyeW_{side}", (ex, -0.46, 0.98), (0.09, 0.06, 0.10), eye_white, parent=pet_root, subsurf=1)
-        create_sphere(f"PetPupil_{side}", (ex, -0.50, 0.98), (0.05, 0.04, 0.06), pupil_mat, parent=pet_root, subsurf=1)
+        create_sphere(f"PetEyeW_{side}", (ex, -0.46, 0.98), (0.09, 0.06, 0.10), eye_white, parent=pet_root, subsurf=0)
+        create_sphere(f"PetPupil_{side}", (ex, -0.50, 0.98), (0.05, 0.04, 0.06), pupil_mat, parent=pet_root, subsurf=0)
 
     ear_l = bpy.data.objects.new("PetEar_L", None)
     bpy.context.collection.objects.link(ear_l)
     ear_l.parent = pet_root
     ear_l.location = (-0.18, -0.15, 1.22)
-    create_sphere("PetEarMesh_L", (0, 0, 0.26), (0.10, 0.07, 0.28), ear_mat, parent=ear_l)
+    create_sphere("PetEarMesh_L", (0, 0, 0.26), (0.10, 0.07, 0.28), ear_mat, parent=ear_l, subsurf=1)
 
     ear_r = bpy.data.objects.new("PetEar_R", None)
     bpy.context.collection.objects.link(ear_r)
     ear_r.parent = pet_root
     ear_r.location = (0.18, -0.15, 1.22)
-    create_sphere("PetEarMesh_R", (0, 0, 0.26), (0.10, 0.07, 0.28), ear_mat, parent=ear_r)
+    create_sphere("PetEarMesh_R", (0, 0, 0.26), (0.10, 0.07, 0.28), ear_mat, parent=ear_r, subsurf=1)
 
-    tail = create_sphere("PetTail", (0, 0.42, 0.48), (0.13, 0.13, 0.13), ear_mat, parent=pet_root, subsurf=1)
+    tail = create_sphere("PetTail", (0, 0.42, 0.48), (0.13, 0.13, 0.13), ear_mat, parent=pet_root, subsurf=0)
 
     return {"root": pet_root, "ear_l": ear_l, "ear_r": ear_r, "tail": tail}
 
@@ -410,7 +412,7 @@ def animate_characters(toddler, pet, sun_root, clouds):
         sun_root.keyframe_insert(data_path="rotation_euler", frame=f)
         for c in clouds:
             cx, cy, cz = c.location
-            c.location = (cx + 0.012, cy, cz)
+            c.location = (cx + 0.015, cy, cz)
             c.keyframe_insert(data_path="location", frame=f)
 
 
@@ -419,8 +421,8 @@ def setup_camera_and_render():
     scene.frame_start = 1
     scene.frame_end = TOTAL_FRAMES
     scene.render.fps = FPS
-    scene.render.resolution_x = 1280
-    scene.render.resolution_y = 720
+    scene.render.resolution_x = 854
+    scene.render.resolution_y = 480
     scene.render.resolution_percentage = 100
 
     available_engines = [
@@ -434,7 +436,12 @@ def setup_camera_and_render():
         scene.render.engine = "CYCLES"
 
     if hasattr(scene, "eevee"):
-        scene.eevee.taa_render_samples = 8
+        scene.eevee.taa_render_samples = 2
+        if hasattr(scene.eevee, "use_raytracing"):
+            scene.eevee.use_raytracing = False
+
+    if hasattr(scene, "view_settings"):
+        scene.view_settings.view_transform = "Standard"
 
     bpy.ops.object.camera_add(location=(0.0, -5.8, 1.85), rotation=(math.radians(82), 0.0, 0.0))
     cam = bpy.context.active_object
@@ -461,7 +468,7 @@ def setup_camera_and_render():
 
     os.makedirs(os.path.dirname(OUT_FRAME_PREFIX), exist_ok=True)
     scene.render.image_settings.file_format = "JPEG"
-    scene.render.image_settings.quality = 92
+    scene.render.image_settings.quality = 90
     scene.render.use_file_extension = True
     scene.render.filepath = OUT_FRAME_PREFIX
     bpy.ops.render.render(animation=True)
