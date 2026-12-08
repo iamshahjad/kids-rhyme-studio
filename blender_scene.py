@@ -3,7 +3,6 @@ import sys
 import json
 import math
 import bpy
-from mathutils import Vector
 
 argv = sys.argv
 if "--" in argv:
@@ -109,14 +108,12 @@ def setup_world_and_lights():
         bg.inputs["Color"].default_value = (0.42, 0.78, 1.0, 1.0)
         bg.inputs["Strength"].default_value = 1.15
 
-    # Key Sun Light
     bpy.ops.object.light_add(type="SUN", location=(6.0, -6.0, 10.0))
     sun = bpy.context.active_object
     sun.data.energy = 3.2
     sun.data.color = (1.0, 0.97, 0.90)
     sun.rotation_euler = (math.radians(48), math.radians(15), math.radians(35))
 
-    # Soft Fill Light
     bpy.ops.object.light_add(type="AREA", location=(-5.0, -4.0, 5.0))
     fill = bpy.context.active_object
     fill.data.energy = 180.0
@@ -133,13 +130,11 @@ def build_environment():
     cloud_mat = make_material("CloudMat", (1.0, 1.0, 1.0, 1.0), roughness=0.5, emission_strength=0.25)
     wood_mat = make_material("WoodMat", (0.96, 0.94, 0.88, 1.0), roughness=0.45)
 
-    # Main ground & rolling background hills
     create_sphere("Ground", (0, 0, -4.8), (18.0, 18.0, 5.0), grass_mat, subsurf=1)
     create_sphere("HillLeft", (-7.5, 9.5, -1.2), (6.5, 5.0, 3.6), hill_mat, subsurf=1)
     create_sphere("HillRight", (7.8, 10.5, -1.0), (7.0, 5.5, 4.0), hill_mat, subsurf=1)
     create_cylinder("StagePad", (0, 0, 0.03), (3.4, 2.6, 0.08), (0, 0, 0), path_mat, subsurf=1)
 
-    # Smiling 3D Sun in the sky
     sun_root = bpy.data.objects.new("SmilingSun", None)
     bpy.context.collection.objects.link(sun_root)
     sun_root.location = (4.8, 11.5, 4.4)
@@ -157,7 +152,6 @@ def build_environment():
             parent=sun_root,
         )
 
-    # Fluffy 3D Clouds
     clouds = []
     cloud_positions = [(-4.8, 10.0, 4.2), (0.5, 11.5, 4.8), (6.2, 9.5, 3.8)]
     for idx, pos in enumerate(cloud_positions):
@@ -169,7 +163,6 @@ def build_environment():
         create_sphere(f"C_{idx}_3", (0.85, 0.1, -0.1), (0.85, 0.5, 0.58), cloud_mat, parent=c_root, subsurf=1)
         clouds.append(c_root)
 
-    # Colorful 3D Flowers & Mushrooms around stage
     flower_colors = [
         (1.0, 0.22, 0.45, 1.0),
         (1.0, 0.65, 0.10, 1.0),
@@ -198,7 +191,6 @@ def build_environment():
                 subsurf=1,
             )
 
-    # White picket fence in background
     for i in range(-6, 7):
         px = i * 0.95
         create_cylinder(f"FencePost_{i}", (px, 4.8, 0.55), (0.11, 0.05, 0.55), (0, 0, 0), wood_mat, subsurf=0)
@@ -224,28 +216,23 @@ def build_toddler_rig():
     bpy.context.collection.objects.link(root)
     root.location = (-0.65, 0.0, 0.08)
 
-    # Torso & Overalls
     create_sphere("Torso", (0, 0, 1.15), (0.56, 0.46, 0.62), shirt_mat, parent=root, subsurf=2)
     create_sphere("Overalls", (0, 0, 0.98), (0.58, 0.48, 0.44), overall_mat, parent=root, subsurf=2)
     create_sphere("BtnL", (-0.22, -0.43, 1.24), (0.06, 0.04, 0.06), button_mat, parent=root, subsurf=1)
     create_sphere("BtnR", (0.22, -0.43, 1.24), (0.06, 0.04, 0.06), button_mat, parent=root, subsurf=1)
 
-    # Neck & Head Pivot
     neck_pivot = bpy.data.objects.new("Neck_Pivot", None)
     bpy.context.collection.objects.link(neck_pivot)
     neck_pivot.parent = root
     neck_pivot.location = (0, 0, 1.72)
 
     create_sphere("Head", (0, 0, 0.52), (0.64, 0.58, 0.60), skin_mat, parent=neck_pivot, subsurf=2)
-    # Cute Hair & Top Curl
     create_sphere("HairBack", (0, 0.12, 0.62), (0.65, 0.56, 0.56), hair_mat, parent=neck_pivot, subsurf=2)
     create_sphere("HairCurl", (0.05, -0.12, 1.14), (0.20, 0.18, 0.16), hair_mat, parent=neck_pivot, subsurf=2)
 
-    # Ears
     create_sphere("EarL", (-0.62, 0.0, 0.50), (0.14, 0.10, 0.16), skin_mat, parent=neck_pivot, subsurf=1)
     create_sphere("EarR", (0.62, 0.0, 0.50), (0.14, 0.10, 0.16), skin_mat, parent=neck_pivot, subsurf=1)
 
-    # Big Glossy Eyes & Blinking Eyelids
     eyelids = []
     for side, ex in [("L", -0.23), ("R", 0.23)]:
         create_sphere(f"EyeW_{side}", (ex, -0.50, 0.58), (0.15, 0.09, 0.17), eye_white, parent=neck_pivot, subsurf=1)
@@ -254,13 +241,11 @@ def build_toddler_rig():
         lid = create_sphere(f"Eyelid_{side}", (ex, -0.52, 0.58), (0.16, 0.10, 0.01), skin_mat, parent=neck_pivot, subsurf=1)
         eyelids.append(lid)
 
-    # Rosy Cheeks, Nose & Singing Mouth
     create_sphere("CheekL", (-0.36, -0.47, 0.42), (0.12, 0.06, 0.08), cheek_mat, parent=neck_pivot, subsurf=1)
     create_sphere("CheekR", (0.36, -0.47, 0.42), (0.12, 0.06, 0.08), cheek_mat, parent=neck_pivot, subsurf=1)
     create_sphere("Nose", (0, -0.58, 0.46), (0.07, 0.07, 0.06), skin_mat, parent=neck_pivot, subsurf=1)
     mouth = create_sphere("Mouth", (0, -0.54, 0.30), (0.15, 0.07, 0.08), mouth_mat, parent=neck_pivot, subsurf=1)
 
-    # Left & Right Arm Pivots
     arm_l = bpy.data.objects.new("Arm_Pivot_L", None)
     bpy.context.collection.objects.link(arm_l)
     arm_l.parent = root
@@ -275,7 +260,6 @@ def build_toddler_rig():
     create_cylinder("ArmMesh_R", (0.24, 0, -0.18), (0.13, 0.13, 0.26), (0, math.radians(-48), 0), shirt_mat, parent=arm_r)
     create_sphere("Hand_R", (0.46, 0, -0.36), (0.14, 0.13, 0.14), skin_mat, parent=arm_r)
 
-    # Left & Right Leg Pivots
     leg_l = bpy.data.objects.new("Leg_Pivot_L", None)
     bpy.context.collection.objects.link(leg_l)
     leg_l.parent = root
@@ -371,7 +355,6 @@ def animate_characters(toddler, pet, sun_root, clouds):
         t = (f - 1) / FPS
         beat = t * 2.0 * math.pi * 1.6
 
-        # 1. Toddler bounce / jump
         bounce = abs(math.sin(beat)) * 0.24
         side_sway = math.sin(beat * 0.5) * 0.18
         root.location = (-0.65 + side_sway, 0.0, 0.08 + bounce)
@@ -379,23 +362,19 @@ def animate_characters(toddler, pet, sun_root, clouds):
         root.keyframe_insert(data_path="location", frame=f)
         root.keyframe_insert(data_path="rotation_euler", frame=f)
 
-        # 2. Head nod & tilt
         neck.rotation_euler = (math.sin(beat) * 0.12, math.cos(beat * 0.5) * 0.14, 0.0)
         neck.keyframe_insert(data_path="rotation_euler", frame=f)
 
-        # 3. Singing mouth open/close
         mouth_open = 0.05 + abs(math.sin(beat * 1.5)) * 0.09
         mouth.scale = (0.15, 0.07, mouth_open)
         mouth.keyframe_insert(data_path="scale", frame=f)
 
-        # 4. Blinking every ~2.5 seconds
         cycle_pos = t % 2.6
         lid_z = 0.17 if cycle_pos < 0.16 else 0.01
         for lid in eyelids:
             lid.scale = (0.16, 0.10, lid_z)
             lid.keyframe_insert(data_path="scale", frame=f)
 
-        # 5. Arms choreography
         if ACTION == "clap_bounce":
             arm_l.rotation_euler = (math.radians(-45), math.radians(-25 + math.sin(beat * 2) * 28), math.radians(35))
             arm_r.rotation_euler = (math.radians(-45), math.radians(25 - math.sin(beat * 2) * 28), math.radians(-35))
@@ -408,13 +387,11 @@ def animate_characters(toddler, pet, sun_root, clouds):
         arm_l.keyframe_insert(data_path="rotation_euler", frame=f)
         arm_r.keyframe_insert(data_path="rotation_euler", frame=f)
 
-        # 6. Legs marching / jumping kick
         leg_l.rotation_euler = (math.sin(beat) * 0.38, 0.0, 0.0)
         leg_r.rotation_euler = (-math.sin(beat) * 0.38, 0.0, 0.0)
         leg_l.keyframe_insert(data_path="rotation_euler", frame=f)
         leg_r.keyframe_insert(data_path="rotation_euler", frame=f)
 
-        # 7. Pet hopping & ear flopping
         pet_hop = abs(math.cos(beat)) * 0.28
         pet_root.location = (1.15, 0.25, 0.08 + pet_hop)
         pet_root.rotation_euler = (0.0, 0.0, math.radians(-18) + math.sin(beat * 0.5) * 0.20)
@@ -429,10 +406,9 @@ def animate_characters(toddler, pet, sun_root, clouds):
         tail.location = (math.sin(beat * 3) * 0.08, 0.42, 0.48)
         tail.keyframe_insert(data_path="location", frame=f)
 
-        # 8. Sun spin & clouds drift
         sun_root.rotation_euler = (0.0, t * 0.35, 0.0)
         sun_root.keyframe_insert(data_path="rotation_euler", frame=f)
-        for idx, c in enumerate(clouds):
+        for c in clouds:
             cx, cy, cz = c.location
             c.location = (cx + 0.012, cy, cz)
             c.keyframe_insert(data_path="location", frame=f)
@@ -460,7 +436,6 @@ def setup_camera_and_render():
     if hasattr(scene, "eevee"):
         scene.eevee.taa_render_samples = 8
 
-    # Camera with smooth 3D dolly/arc
     bpy.ops.object.camera_add(location=(0.0, -5.8, 1.85), rotation=(math.radians(82), 0.0, 0.0))
     cam = bpy.context.active_object
     cam.data.lens = 35.0
@@ -477,14 +452,12 @@ def setup_camera_and_render():
         cam.keyframe_insert(data_path="location", frame=f)
         cam.keyframe_insert(data_path="rotation_euler", frame=f)
 
-    # Save thumbnail frame first
     if OUT_THUMB:
         scene.frame_set(max(1, TOTAL_FRAMES // 3))
         scene.render.image_settings.file_format = "PNG"
         scene.render.filepath = OUT_THUMB
         bpy.ops.render.render(write_still=True)
 
-    # Render animated MP4 directly
     scene.render.image_settings.file_format = "FFMPEG"
     scene.render.ffmpeg.format = "MPEG4"
     scene.render.ffmpeg.codec = "H264"
@@ -492,6 +465,18 @@ def setup_camera_and_render():
     scene.render.ffmpeg.ffmpeg_preset = "REALTIME"
     scene.render.filepath = OUT_VIDEO
     bpy.ops.render.render(animation=True)
+
+    # Normalize Blender's frame-ranged filename (e.g. raw_10001-0150.mp4) to OUT_VIDEO
+    rendered_path = scene.render.frame_path(frame=1)
+    if os.path.exists(rendered_path) and os.path.abspath(rendered_path) != os.path.abspath(OUT_VIDEO):
+        os.replace(rendered_path, OUT_VIDEO)
+    elif not os.path.exists(OUT_VIDEO):
+        out_dir = os.path.dirname(os.path.abspath(OUT_VIDEO))
+        prefix = os.path.splitext(os.path.basename(OUT_VIDEO))[0]
+        for fname in os.listdir(out_dir):
+            if fname.startswith(prefix) and fname.endswith(".mp4"):
+                os.replace(os.path.join(out_dir, fname), OUT_VIDEO)
+                break
 
 
 def main():
