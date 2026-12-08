@@ -216,7 +216,7 @@ def render_blender_3d_frames(cfg_dict, cfg_path, frames_dir):
         "--",
         os.path.abspath(cfg_path),
     ]
-    subprocess.run(cmd, check=True, timeout=240)
+    subprocess.run(cmd, check=True, timeout=420)
 
     rendered = sorted(f for f in os.listdir(frames_dir) if f.endswith(".jpg"))
     if not rendered:
@@ -269,7 +269,8 @@ def make_subtitle_png(lyrics, sub_png_path):
 def compose_scene_with_audio_and_subs(frame_pattern, fps, sub_png, audio_path, bgm_path, duration, final_clip):
     total_dur = duration + 0.5
     filter_complex = (
-        f"[0:v][1:v]overlay=0:0:format=auto,format=yuv420p[vout];"
+        f"[0:v]scale=1280:720:flags=lanczos[bg];"
+        f"[bg][1:v]overlay=0:0:format=auto,format=yuv420p[vout];"
         f"[2:a]apad=whole_dur={total_dur:.2f},volume=1.25[v];"
         f"[3:a]volume=0.18[m];"
         f"[v][m]amix=inputs=2:duration=first[aout]"
@@ -317,7 +318,7 @@ def compose_scene_with_audio_and_subs(frame_pattern, fps, sub_png, audio_path, b
 def create_thumbnail(raw_thumb_path, title, thumb_path):
     if not os.path.exists(raw_thumb_path) and os.path.exists(raw_thumb_path + ".png"):
         raw_thumb_path = raw_thumb_path + ".png"
-    img = Image.open(raw_thumb_path).convert("RGBA")
+    img = Image.open(raw_thumb_path).convert("RGBA").resize((1280, 720), Image.Resampling.LANCZOS)
     overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     font = load_font(54)
@@ -395,7 +396,7 @@ async def main():
 
     clip_paths = []
     raw_thumb_path = os.path.join(WORK_DIR, "raw_thumb.png")
-    fps = 20
+    fps = 15
 
     for idx, scene in enumerate(scenes, start=1):
         log(f"2. Rendering 3D animated scene {idx}/{len(scenes)} in Blender...")
