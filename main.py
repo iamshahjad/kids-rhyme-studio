@@ -9,8 +9,6 @@ import base64
 import asyncio
 import textwrap
 import subprocess
-from io import BytesIO
-from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 
 import requests
@@ -18,15 +16,11 @@ import edge_tts
 from PIL import Image, ImageDraw, ImageFont
 
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
-CF_ACCOUNT_ID = os.environ["CF_ACCOUNT_ID"].strip()
-CF_API_TOKEN = os.environ["CF_API_TOKEN"].strip()
 GDRIVE_WEBHOOK_URL = os.environ["GDRIVE_WEBHOOK_URL"].strip()
 CUSTOM_TOPIC = os.environ.get("RHYME_TOPIC", "").strip()
 
 WORK_DIR = "build_output"
 os.makedirs(WORK_DIR, exist_ok=True)
-
-_CACHED_CF_MODELS = None
 
 
 def log(msg):
@@ -79,25 +73,27 @@ def generate_rhyme_script():
     topic_hint = (
         f"Topic: {CUSTOM_TOPIC}"
         if CUSTOM_TOPIC
-        else "Pick a super joyful, catchy toddler nursery rhyme topic in ChuChu TV style (e.g., happy jumping animals, rainbow colors, little yellow bus, counting stars, brushing teeth, rainy day puddles)."
+        else "Pick a super joyful, catchy toddler nursery rhyme topic in ChuChu TV style (e.g., happy jumping bunny, clapping hands, sunny day dance, little puppy friend, counting stars)."
     )
     prompt = f"""
-You are a senior creative director for ChuChu TV and Cocomelon 3D kids nursery rhymes.
+You are a senior creative director for ChuChu TV 3D kids nursery rhymes.
 {topic_hint}
 
 Create an ultra-catchy, musical, repetitive toddler nursery rhyme divided into 5 joyful scenes.
-First define ONE consistent main character setup (a cute chubby toddler with big shiny eyes, rosy cheeks, colorful outfit, plus a cute animal friend) so the exact same character appears in every scene.
+Also choose bright outfit RGB colors (values 0.0 to 1.0), a cute pet ("bunny", "puppy", "kitten", or "duckling"), and an animation action for each scene ("jump_wave", "clap_bounce", or "dance_spin").
 
 Return ONLY valid JSON with this exact structure:
 {{
   "title": "Catchy YouTube Kids Title | Nursery Rhymes & Kids Songs",
-  "character_sheet": "Detailed visual description of the consistent 3D toddler character and animal companion (hair, outfit colors, shoes, expression)",
   "description": "Engaging YouTube Kids description with full rhyme lyrics",
   "tags": ["chuchu tv style", "nursery rhymes", "kids songs", "3d animation", "toddlers"],
+  "shirt_color": [1.0, 0.82, 0.08, 1.0],
+  "overall_color": [0.12, 0.48, 0.95, 1.0],
+  "pet_type": "bunny",
   "scenes": [
     {{
       "lyrics": "Two to four short, bouncy, rhythmic rhyming lines for toddlers",
-      "scene_action": "Describe what the consistent main character is happily doing in this scene, set in a bright candy-colored 3D world"
+      "action": "jump_wave"
     }}
   ]
 }}
@@ -160,22 +156,28 @@ async def create_tts_audio(text, out_path):
 def create_nursery_bgm(duration_sec, wav_path):
     sample_rate = 44100
     total_samples = int(duration_sec * sample_rate)
-    notes = [523.25, 659.25, 783.99, 659.25, 880.00, 783.99, 659.25, 587.33]
-    note_len = int(0.45 * sample_rate)
+    melody = [523.25, 659.25, 783.99, 659.25, 880.00, 783.99, 659.25, 587.33]
+    bass = [261.63, 261.63, 196.00, 196.00, 220.00, 220.00, 196.00, 196.00]
+    beat_len = int(0.38 * sample_rate)
     buf = bytearray()
 
     for i in range(total_samples):
-        note_idx = (i // note_len) % len(notes)
-        pos = (i % note_len) / note_len
-        freq = notes[note_idx]
+        step = (i // beat_len) % len(melody)
+        pos = (i % beat_len) / beat_len
         t = i / sample_rate
 
-        attack = min(1.0, pos / 0.05)
-        decay = math.exp(-3.2 * pos)
-        env = attack * decay
+        # Bright xylophone bell lead
+        env_lead = min(1.0, pos / 0.04) * math.exp(-3.4 * pos)
+        f_lead = melody[step]
+        lead = 0.72 * math.sin(2 * math.pi * f_lead * t) + 0.28 * math.sin(2 * math.pi * (f_lead * 2) * t)
 
-        wave_val = 0.75 * math.sin(2 * math.pi * freq * t) + 0.25 * math.sin(2 * math.pi * (freq * 2) * t)
-        sample = int(max(-32767, min(32767, wave_val * env * 12000)))
+        # Warm bouncy bass
+        env_bass = min(1.0, pos / 0.03) * math.exp(-2.2 * pos)
+        f_bass = bass[step]
+        bass_val = math.sin(2 * math.pi * f_bass * t)
+
+        mixed = (lead * env_lead * 0.65 + bass_val * env_bass * 0.35) * 13500
+        sample = int(max(-32767, min(32767, mixed)))
         buf.extend(struct.pack("<hh", sample, sample))
 
     with wave.open(wav_path, "wb") as wf:
@@ -200,94 +202,21 @@ def get_audio_duration(audio_path):
     return float(out)
 
 
-def get_cloudflare_image_models():
-    global _CACHED_CF_MODELS
-    if _CACHED_CF_MODELS is not None:
-        return _CACHED_CF_MODELS
+def render_blender_3d_clip(cfg_dict, cfg_path):
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        json.dump(cfg_dict, f)
 
-    headers = {"Authorization": f"Bearer {CF_API_TOKEN}"}
-    blocked = ("inpainting", "img2img", "lightning", "controlnet", "depth", "canny")
-    discovered = []
-    try:
-        search_url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/models/search?task=Text-to-Image"
-        res = requests.get(search_url, headers=headers, timeout=20)
-        if res.status_code == 200:
-            for item in res.json().get("result", []):
-                name = item.get("name", "")
-                if name and not any(b in name.lower() for b in blocked):
-                    discovered.append(name)
-    except Exception as e:
-        log(f"CF model search warning: {e}")
-
-    fallback = [
-        "@cf/black-forest-labs/flux-1-schnell",
-        "@cf/leonardo/phoenix-1.0",
-        "@cf/leonardo/lucid-origin",
-        "@cf/stabilityai/stable-diffusion-xl-base-1.0",
-        "@cf/lykon/dreamshaper-8-lcm",
+    cmd = [
+        "xvfb-run",
+        "-a",
+        "blender",
+        "--background",
+        "--python",
+        "blender_scene.py",
+        "--",
+        os.path.abspath(cfg_path),
     ]
-
-    ranked = []
-    for kw in ("flux", "phoenix", "lucid", "xl-base", "dreamshaper", "cf/"):
-        for m in discovered:
-            if kw in m.lower() and m not in ranked:
-                ranked.append(m)
-    for m in fallback:
-        if m not in ranked:
-            ranked.append(m)
-
-    _CACHED_CF_MODELS = ranked
-    return ranked
-
-
-def generate_scene_image(character_sheet, scene_action, clean_img_path):
-    headers = {"Authorization": f"Bearer {CF_API_TOKEN}"}
-    styled_prompt = (
-        f"ChuChu TV and Cocomelon 3D animation style, {character_sheet}, {scene_action}, "
-        "cute chubby toddler proportions with big glossy expressive eyes and rosy cheeks, "
-        "ultra-bright saturated candy colors, lush sunny 3D playland background, soft global illumination, "
-        "Octane 3D render, stylized Pixar Disney kids show aesthetic, joyful smiling faces, "
-        "16:9 widescreen, no text, no watermarks"
-    )
-
-    models = get_cloudflare_image_models()
-    last_err = None
-
-    for model in models[:5]:
-        try:
-            log(f"Generating 3D image with {model}...")
-            url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{model}"
-            res = requests.post(
-                url,
-                headers=headers,
-                json={"prompt": styled_prompt},
-                timeout=60,
-            )
-            if res.status_code != 200:
-                log(f"Model {model} returned {res.status_code}: {res.text[:180]}")
-                last_err = f"{model} -> {res.status_code}: {res.text[:180]}"
-                continue
-
-            ctype = res.headers.get("Content-Type", "").lower()
-            if "application/json" in ctype:
-                data = res.json()
-                result = data.get("result", {})
-                b64_img = result.get("image") if isinstance(result, dict) else None
-                if not b64_img:
-                    continue
-                img_bytes = base64.b64decode(b64_img)
-            else:
-                img_bytes = res.content
-
-            img = Image.open(BytesIO(img_bytes)).convert("RGB")
-            img = img.resize((1280, 720), Image.Resampling.LANCZOS)
-            img.save(clean_img_path, "PNG")
-            return
-        except Exception as e:
-            log(f"Error with {model}: {e}")
-            last_err = e
-
-    raise RuntimeError(f"All Cloudflare image models failed. Last error: {last_err}")
+    subprocess.run(cmd, check=True, timeout=240)
 
 
 def load_font(size):
@@ -301,10 +230,9 @@ def load_font(size):
     return ImageFont.load_default()
 
 
-def add_subtitle_overlay(clean_img_path, lyrics, captioned_img_path):
-    img = Image.open(clean_img_path).convert("RGBA")
-    overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
+def make_subtitle_png(lyrics, sub_png_path):
+    img = Image.new("RGBA", (1280, 720), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
     font = load_font(38)
 
     lines = []
@@ -330,13 +258,57 @@ def add_subtitle_overlay(clean_img_path, lyrics, captioned_img_path):
         align="center",
         spacing=10,
     )
-
-    combined = Image.alpha_composite(img, overlay).convert("RGB")
-    combined.save(captioned_img_path, "PNG")
+    img.save(sub_png_path, "PNG")
 
 
-def create_thumbnail(clean_img_path, title, thumb_path):
-    img = Image.open(clean_img_path).convert("RGBA")
+def compose_scene_with_audio_and_subs(raw_video, sub_png, audio_path, bgm_path, duration, final_clip):
+    total_dur = duration + 0.5
+    filter_complex = (
+        f"[0:v][1:v]overlay=0:0:format=auto,format=yuv420p[vout];"
+        f"[2:a]apad=whole_dur={total_dur:.2f},volume=1.25[v];"
+        f"[3:a]volume=0.18[m];"
+        f"[v][m]amix=inputs=2:duration=first[aout]"
+    )
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        raw_video,
+        "-i",
+        sub_png,
+        "-i",
+        audio_path,
+        "-i",
+        bgm_path,
+        "-filter_complex",
+        filter_complex,
+        "-map",
+        "[vout]",
+        "-map",
+        "[aout]",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "23",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-ar",
+        "44100",
+        "-ac",
+        "2",
+        "-t",
+        f"{total_dur:.2f}",
+        final_clip,
+    ]
+    subprocess.run(cmd, check=True, timeout=90)
+
+
+def create_thumbnail(raw_thumb_path, title, thumb_path):
+    img = Image.open(raw_thumb_path).convert("RGBA")
     overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     font = load_font(54)
@@ -370,64 +342,6 @@ def create_thumbnail(clean_img_path, title, thumb_path):
 
     combined = Image.alpha_composite(img, overlay).convert("RGB")
     combined.save(thumb_path, "PNG")
-
-
-def render_scene_clip(img_path, audio_path, bgm_path, duration, clip_path, scene_idx):
-    log(f"Rendering animated 3D clip for scene {scene_idx}...")
-    total_dur = duration + 0.6
-    frames = max(25, int(total_dur * 25))
-
-    if scene_idx % 3 == 1:
-        zoom_expr = "z='min(zoom+0.0007,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-    elif scene_idx % 3 == 2:
-        zoom_expr = f"z='1.12':x='(iw-iw/zoom)*(on/{frames})':y='ih/2-(ih/zoom/2)'"
-    else:
-        zoom_expr = "z='max(1.14-on*0.0007,1.0)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-
-    vf = f"scale=1600:900,zoompan={zoom_expr}:d={frames}:s=1280x720:fps=25,format=yuv420p"
-    filter_complex = (
-        f"[0:v]{vf}[vout];"
-        f"[1:a]apad=whole_dur={total_dur:.2f},volume=1.2[v];"
-        f"[2:a]volume=0.16[m];"
-        f"[v][m]amix=inputs=2:duration=first[aout]"
-    )
-
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-i",
-        img_path,
-        "-i",
-        audio_path,
-        "-i",
-        bgm_path,
-        "-filter_complex",
-        filter_complex,
-        "-map",
-        "[vout]",
-        "-map",
-        "[aout]",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-crf",
-        "23",
-        "-threads",
-        "0",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "128k",
-        "-ar",
-        "44100",
-        "-ac",
-        "2",
-        "-t",
-        f"{total_dur:.2f}",
-        clip_path,
-    ]
-    subprocess.run(cmd, check=True, timeout=90)
 
 
 def upload_to_gdrive(folder_name, files_to_upload):
@@ -464,44 +378,52 @@ async def main():
     log("1. Generating ChuChu TV style rhyme script with Gemini...")
     rhyme = generate_rhyme_script()
     title = rhyme["title"]
-    character_sheet = rhyme.get(
-        "character_sheet",
-        "A cute 3-year-old toddler wearing a bright yellow t-shirt, blue denim overalls, and red sneakers, accompanied by a tiny fluffy white puppy",
-    )
     scenes = rhyme["scenes"]
-    log(f"Title: {title} ({len(scenes)} scenes)")
+    shirt_color = rhyme.get("shirt_color", [1.0, 0.82, 0.08, 1.0])
+    overall_color = rhyme.get("overall_color", [0.12, 0.48, 0.95, 1.0])
+    pet_type = rhyme.get("pet_type", "bunny")
+    log(f"Title: {title} | Pet: {pet_type} | Scenes: {len(scenes)}")
 
     clip_paths = []
-    first_clean_img = None
+    raw_thumb_path = os.path.join(WORK_DIR, "raw_thumb.png")
 
     for idx, scene in enumerate(scenes, start=1):
-        log(f"2. Processing Scene {idx}/{len(scenes)}...")
+        log(f"2. Rendering 3D animated scene {idx}/{len(scenes)} in Blender...")
         audio_path = os.path.join(WORK_DIR, f"scene_{idx}.mp3")
         bgm_path = os.path.join(WORK_DIR, f"bgm_{idx}.wav")
-        clean_img = os.path.join(WORK_DIR, f"scene_{idx}_clean.png")
-        captioned_img = os.path.join(WORK_DIR, f"scene_{idx}_sub.png")
-        clip_path = os.path.join(WORK_DIR, f"scene_{idx}.mp4")
+        raw_video = os.path.join(WORK_DIR, f"raw_{idx}.mp4")
+        sub_png = os.path.join(WORK_DIR, f"sub_{idx}.png")
+        final_clip = os.path.join(WORK_DIR, f"scene_{idx}.mp4")
+        cfg_path = os.path.join(WORK_DIR, f"cfg_{idx}.json")
 
         await create_tts_audio(scene["lyrics"], audio_path)
         dur = get_audio_duration(audio_path)
         create_nursery_bgm(dur + 1.0, bgm_path)
 
-        scene_desc = scene.get("scene_action") or scene.get("image_prompt", "dancing happily in a sunny park")
-        generate_scene_image(character_sheet, scene_desc, clean_img)
-        if idx == 1:
-            first_clean_img = clean_img
+        blender_cfg = {
+            "fps": 20,
+            "duration": dur + 0.6,
+            "action": scene.get("action", "jump_wave"),
+            "scene_idx": idx,
+            "shirt_color": shirt_color,
+            "overall_color": overall_color,
+            "pet_type": pet_type,
+            "out_video": os.path.abspath(raw_video),
+            "out_thumb": os.path.abspath(raw_thumb_path) if idx == 1 else "",
+        }
+        render_blender_3d_clip(blender_cfg, cfg_path)
 
-        add_subtitle_overlay(clean_img, scene["lyrics"], captioned_img)
-        render_scene_clip(captioned_img, audio_path, bgm_path, dur, clip_path, idx)
-        clip_paths.append(clip_path)
+        make_subtitle_png(scene["lyrics"], sub_png)
+        compose_scene_with_audio_and_subs(raw_video, sub_png, audio_path, bgm_path, dur, final_clip)
+        clip_paths.append(final_clip)
 
-    log("3. Merging scenes into final MP4...")
+    log("3. Merging 3D animated scenes into final MP4...")
     concat_list_path = os.path.join(WORK_DIR, "concat.txt")
     with open(concat_list_path, "w", encoding="utf-8") as f:
         for cp in clip_paths:
             f.write(f"file '{os.path.abspath(cp)}'\n")
 
-    final_video = os.path.join(WORK_DIR, "kids_rhyme_video.mp4")
+    final_video = os.path.join(WORK_DIR, "kids_rhyme_3d_video.mp4")
     subprocess.run(
         [
             "ffmpeg",
@@ -521,7 +443,7 @@ async def main():
     )
 
     thumb_path = os.path.join(WORK_DIR, "thumbnail.png")
-    create_thumbnail(first_clean_img, title, thumb_path)
+    create_thumbnail(raw_thumb_path, title, thumb_path)
 
     meta_path = os.path.join(WORK_DIR, "youtube_metadata.txt")
     all_lyrics = "\n\n".join(s["lyrics"] for s in scenes)
@@ -531,10 +453,11 @@ async def main():
         f.write(f"LYRICS:\n{all_lyrics}\n\n")
         f.write(f"TAGS:\n{', '.join(rhyme.get('tags', []))}\n")
 
-    log("4. Uploading to Google Drive...")
+    log("4. Uploading 3D animated video to Google Drive...")
     safe_title = re.sub(r"[^a-zA-Z0-9_-]+", "_", title)[:40].strip("_")
+    from datetime import datetime, timezone
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
-    folder_name = f"{timestamp}_{safe_title}"
+    folder_name = f"{timestamp}_3D_{safe_title}"
 
     upload_to_gdrive(
         folder_name,
@@ -544,7 +467,7 @@ async def main():
             (meta_path, "text/plain"),
         ],
     )
-    log("All done! Video uploaded to Google Drive.")
+    log("All done! Real 3D animated video uploaded to Google Drive.")
 
 
 if __name__ == "__main__":
