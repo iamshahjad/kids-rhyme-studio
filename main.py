@@ -16,15 +16,11 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeou
 import requests
 import edge_tts
 from PIL import Image, ImageDraw, ImageFont
-from google.oauth2 import service_account
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload
 
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
 CF_ACCOUNT_ID = os.environ["CF_ACCOUNT_ID"].strip()
 CF_API_TOKEN = os.environ["CF_API_TOKEN"].strip()
-GDRIVE_ROOT_FOLDER_ID = os.environ["GDRIVE_ROOT_FOLDER_ID"].strip()
-GDRIVE_SERVICE_ACCOUNT_JSON = os.environ["GDRIVE_SERVICE_ACCOUNT_JSON"].strip()
+GDRIVE_WEBHOOK_URL = os.environ["GDRIVE_WEBHOOK_URL"].strip()
 CUSTOM_TOPIC = os.environ.get("RHYME_TOPIC", "").strip()
 
 WORK_DIR = "build_output"
@@ -241,7 +237,6 @@ def get_cloudflare_image_models():
             ranked.append(m)
 
     _CACHED_CF_MODELS = ranked
-    log(f"Available CF image models: {ranked[:4]}")
     return ranked
 
 
@@ -279,7 +274,6 @@ def generate_scene_image(character_sheet, scene_action, clean_img_path):
                 result = data.get("result", {})
                 b64_img = result.get("image") if isinstance(result, dict) else None
                 if not b64_img:
-                    log(f"Model {model} returned JSON without image field.")
                     continue
                 img_bytes = base64.b64decode(b64_img)
             else:
@@ -437,37 +431,33 @@ def render_scene_clip(img_path, audio_path, bgm_path, duration, clip_path, scene
 
 
 def upload_to_gdrive(folder_name, files_to_upload):
-    sa_info = json.loads(GDRIVE_SERVICE_ACCOUNT_JSON)
-    creds = service_account.Credentials.from_service_account_info(
-        sa_info, scopes=["https://www.googleapis.com/auth/drive"]
-    )
-    service = build("drive", "v3", credentials=creds)
-
-    folder_meta = {
-        "name": folder_name,
-        "mimeType": "application/vnd.google-apps.folder",
-        "parents": [GDRIVE_ROOT_FOLDER_ID],
-    }
-    folder = (
-        service.files()
-        .create(body=folder_meta, fields="id", supportsAllDrives=True)
-        .execute()
-    )
-    target_folder_id = folder["id"]
-
+    encoded_files = []
     for local_path, mime_type in files_to_upload:
-        file_meta = {
-            "name": os.path.basename(local_path),
-            "parents": [target_folder_id],
-        }
-        media = MediaFileUpload(local_path, mimetype=mime_type, resumable=False)
-        service.files().create(
-            body=file_meta,
-            media_body=media,
-            fields="id",
-            supportsAllDrives=True,
-        ).execute()
-        log(f"Uploaded: {os.path.basename(local_path)}")
+        with open(local_path, "rb") as f:
+            b64_data = base64.b64encode(f.read()).decode("utf-8")
+        encoded_files.append(
+            {
+                "name": os.path.basename(local_path),
+                "mimeType": mime_type,
+                "base64": b64_data,
+            }
+        )
+
+    payload = {
+        "folderName": folder_name,
+        "files": encoded_files,
+    }
+    res = requests.post(
+        GDRIVE_WEBHOOK_URL,
+        json=payload,
+        timeout=120,
+        allow_redirects=True,
+    )
+    res.raise_for_status()
+    result = res.json()
+    if result.get("status") != "success":
+        raise RuntimeError(f"Google Drive upload error: {result}")
+    log(f"Uploaded all files to Google Drive folder ID: {result.get('folderId')}")
 
 
 async def main():
