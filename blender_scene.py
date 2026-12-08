@@ -14,12 +14,12 @@ CONFIG_PATH = argv[0]
 with open(CONFIG_PATH, "r", encoding="utf-8") as f:
     CFG = json.load(f)
 
-FPS = int(CFG.get("fps", 24))
+FPS = int(CFG.get("fps", 20))
 DURATION = float(CFG.get("duration", 5.0))
-TOTAL_FRAMES = max(24, int(DURATION * FPS))
+TOTAL_FRAMES = max(20, int(DURATION * FPS))
 ACTION = CFG.get("action", "jump_wave")
 SCENE_IDX = int(CFG.get("scene_idx", 1))
-OUT_VIDEO = CFG["out_video"]
+OUT_FRAME_PREFIX = CFG["out_frame_prefix"]
 OUT_THUMB = CFG.get("out_thumb", "")
 
 SHIRT_COLOR = CFG.get("shirt_color", [1.0, 0.82, 0.08, 1.0])
@@ -455,28 +455,16 @@ def setup_camera_and_render():
     if OUT_THUMB:
         scene.frame_set(max(1, TOTAL_FRAMES // 3))
         scene.render.image_settings.file_format = "PNG"
+        scene.render.use_file_extension = False
         scene.render.filepath = OUT_THUMB
         bpy.ops.render.render(write_still=True)
 
-    scene.render.image_settings.file_format = "FFMPEG"
-    scene.render.ffmpeg.format = "MPEG4"
-    scene.render.ffmpeg.codec = "H264"
-    scene.render.ffmpeg.constant_rate_factor = "MEDIUM"
-    scene.render.ffmpeg.ffmpeg_preset = "REALTIME"
-    scene.render.filepath = OUT_VIDEO
+    os.makedirs(os.path.dirname(OUT_FRAME_PREFIX), exist_ok=True)
+    scene.render.image_settings.file_format = "JPEG"
+    scene.render.image_settings.quality = 92
+    scene.render.use_file_extension = True
+    scene.render.filepath = OUT_FRAME_PREFIX
     bpy.ops.render.render(animation=True)
-
-    # Normalize Blender's frame-ranged filename (e.g. raw_10001-0150.mp4) to OUT_VIDEO
-    rendered_path = scene.render.frame_path(frame=1)
-    if os.path.exists(rendered_path) and os.path.abspath(rendered_path) != os.path.abspath(OUT_VIDEO):
-        os.replace(rendered_path, OUT_VIDEO)
-    elif not os.path.exists(OUT_VIDEO):
-        out_dir = os.path.dirname(os.path.abspath(OUT_VIDEO))
-        prefix = os.path.splitext(os.path.basename(OUT_VIDEO))[0]
-        for fname in os.listdir(out_dir):
-            if fname.startswith(prefix) and fname.endswith(".mp4"):
-                os.replace(os.path.join(out_dir, fname), OUT_VIDEO)
-                break
 
 
 def main():
