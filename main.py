@@ -81,7 +81,7 @@ def generate_rhyme_script():
 You are a senior creative director for ChuChu TV 3D kids nursery rhymes.
 {topic_hint}
 
-Create an ultra-catchy, musical, repetitive toddler nursery rhyme divided into 5 joyful scenes.
+Create an ultra-catchy, musical, repetitive toddler nursery rhyme divided into 5 joyful scenes (4 short rhyming lines per scene).
 Also choose bright outfit RGB colors (values 0.0 to 1.0), a cute pet ("bunny", "puppy", "kitten", or "duckling"), and an animation action for each scene ("jump_wave", "clap_bounce", or "dance_spin").
 
 Return ONLY valid JSON with this exact structure:
@@ -89,12 +89,12 @@ Return ONLY valid JSON with this exact structure:
   "title": "Catchy YouTube Kids Title | Nursery Rhymes & Kids Songs",
   "description": "Engaging YouTube Kids description with full rhyme lyrics",
   "tags": ["chuchu tv style", "nursery rhymes", "kids songs", "3d animation", "toddlers"],
-  "shirt_color": [1.0, 0.82, 0.08, 1.0],
-  "overall_color": [0.12, 0.48, 0.95, 1.0],
+  "shirt_color": [1.0, 0.78, 0.05, 1.0],
+  "overall_color": [0.10, 0.42, 0.92, 1.0],
   "pet_type": "bunny",
   "scenes": [
     {{
-      "lyrics": "Two to four short, bouncy, rhythmic rhyming lines for toddlers",
+      "lyrics": "Line 1\\nLine 2\\nLine 3\\nLine 4",
       "action": "jump_wave"
     }}
   ]
@@ -143,7 +143,7 @@ async def create_tts_audio(text, out_path):
             communicate = edge_tts.Communicate(
                 text=text,
                 voice=voice,
-                rate="-3%",
+                rate="-2%",
                 pitch="+8Hz",
             )
             await asyncio.wait_for(communicate.save(out_path), timeout=25)
@@ -158,9 +158,20 @@ async def create_tts_audio(text, out_path):
 def create_nursery_bgm(duration_sec, wav_path):
     sample_rate = 44100
     total_samples = int(duration_sec * sample_rate)
-    melody = [523.25, 659.25, 783.99, 659.25, 880.00, 783.99, 659.25, 587.33]
-    bass = [261.63, 261.63, 196.00, 196.00, 220.00, 220.00, 196.00, 196.00]
-    beat_len = int(0.38 * sample_rate)
+    # 16-beat cheerful nursery chord progression (C - G - Am - F - C - G - C)
+    melody = [
+        523.25, 523.25, 783.99, 783.99,
+        880.00, 880.00, 783.99, 659.25,
+        698.46, 698.46, 659.25, 659.25,
+        587.33, 587.33, 523.25, 523.25,
+    ]
+    bass = [
+        261.63, 329.63, 196.00, 246.94,
+        220.00, 261.63, 196.00, 246.94,
+        174.61, 220.00, 261.63, 329.63,
+        196.00, 246.94, 261.63, 196.00,
+    ]
+    beat_len = int(0.36 * sample_rate)
     buf = bytearray()
 
     for i in range(total_samples):
@@ -168,11 +179,11 @@ def create_nursery_bgm(duration_sec, wav_path):
         pos = (i % beat_len) / beat_len
         t = i / sample_rate
 
-        env_lead = min(1.0, pos / 0.04) * math.exp(-3.4 * pos)
+        env_lead = min(1.0, pos / 0.04) * math.exp(-3.2 * pos)
         f_lead = melody[step]
         lead = 0.72 * math.sin(2 * math.pi * f_lead * t) + 0.28 * math.sin(2 * math.pi * (f_lead * 2) * t)
 
-        env_bass = min(1.0, pos / 0.03) * math.exp(-2.2 * pos)
+        env_bass = min(1.0, pos / 0.03) * math.exp(-2.0 * pos)
         f_bass = bass[step]
         bass_val = math.sin(2 * math.pi * f_bass * t)
 
@@ -235,44 +246,58 @@ def load_font(size):
     return ImageFont.load_default()
 
 
-def make_subtitle_png(lyrics, sub_png_path):
+def split_lyrics_two_parts(lyrics):
+    raw_lines = [ln.strip() for ln in lyrics.splitlines() if ln.strip()]
+    if len(raw_lines) < 2:
+        raw_lines = [s.strip() for s in re.split(r"(?<=[!?.])\s+", lyrics.strip()) if s.strip()]
+    if len(raw_lines) <= 1:
+        words = lyrics.strip().split()
+        mid = max(1, len(words) // 2)
+        return " ".join(words[:mid]), " ".join(words[mid:])
+    mid_idx = math.ceil(len(raw_lines) / 2)
+    return "\n".join(raw_lines[:mid_idx]), "\n".join(raw_lines[mid_idx:])
+
+
+def make_subtitle_png(text_part, sub_png_path):
     img = Image.new("RGBA", (1280, 720), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    font = load_font(38)
+    font = load_font(34)
 
     lines = []
-    for raw_line in lyrics.splitlines():
-        wrapped = textwrap.wrap(raw_line.strip(), width=44)
+    for raw_line in text_part.splitlines():
+        wrapped = textwrap.wrap(raw_line.strip(), width=46)
         lines.extend(wrapped if wrapped else [""])
-    text_block = "\n".join(lines[:4])
+    text_block = "\n".join(lines[:2])
 
     bbox = draw.multiline_textbbox(
-        (0, 0), text_block, font=font, align="center", spacing=10, stroke_width=5
+        (0, 0), text_block, font=font, align="center", spacing=8, stroke_width=4
     )
     text_h = bbox[3] - bbox[1]
-    y_pos = 720 - text_h - 38
+    y_pos = 720 - text_h - 28
 
     draw.multiline_text(
         (640, y_pos),
         text_block,
         font=font,
         fill=(255, 242, 50, 255),
-        stroke_width=5,
+        stroke_width=4,
         stroke_fill=(35, 20, 85, 255),
         anchor="ma",
         align="center",
-        spacing=10,
+        spacing=8,
     )
     img.save(sub_png_path, "PNG")
 
 
-def compose_scene_with_audio_and_subs(frame_pattern, fps, sub_png, audio_path, bgm_path, duration, final_clip):
+def compose_scene_with_audio_and_subs(frame_pattern, fps, sub_a, sub_b, audio_path, bgm_path, duration, final_clip):
     total_dur = duration + 0.5
+    mid_dur = total_dur / 2.0
     filter_complex = (
         f"[0:v]scale=1280:720:flags=lanczos[bg];"
-        f"[bg][1:v]overlay=0:0:format=auto,format=yuv420p[vout];"
-        f"[2:a]apad=whole_dur={total_dur:.2f},volume=1.25[v];"
-        f"[3:a]volume=0.18[m];"
+        f"[bg][1:v]overlay=0:0:enable='lt(t,{mid_dur:.2f})'[v1];"
+        f"[v1][2:v]overlay=0:0:enable='gte(t,{mid_dur:.2f})',format=yuv420p[vout];"
+        f"[3:a]apad=whole_dur={total_dur:.2f},volume=1.25[v];"
+        f"[4:a]volume=0.18[m];"
         f"[v][m]amix=inputs=2:duration=first[aout]"
     )
     cmd = [
@@ -283,7 +308,9 @@ def compose_scene_with_audio_and_subs(frame_pattern, fps, sub_png, audio_path, b
         "-i",
         frame_pattern,
         "-i",
-        sub_png,
+        sub_a,
+        "-i",
+        sub_b,
         "-i",
         audio_path,
         "-i",
@@ -389,8 +416,8 @@ async def main():
     rhyme = generate_rhyme_script()
     title = rhyme["title"]
     scenes = rhyme["scenes"]
-    shirt_color = rhyme.get("shirt_color", [1.0, 0.82, 0.08, 1.0])
-    overall_color = rhyme.get("overall_color", [0.12, 0.48, 0.95, 1.0])
+    shirt_color = rhyme.get("shirt_color", [1.0, 0.78, 0.05, 1.0])
+    overall_color = rhyme.get("overall_color", [0.10, 0.42, 0.92, 1.0])
     pet_type = rhyme.get("pet_type", "bunny")
     log(f"Title: {title} | Pet: {pet_type} | Scenes: {len(scenes)}")
 
@@ -404,7 +431,8 @@ async def main():
         bgm_path = os.path.join(WORK_DIR, f"bgm_{idx}.wav")
         frames_dir = os.path.join(WORK_DIR, f"frames_{idx}")
         os.makedirs(frames_dir, exist_ok=True)
-        sub_png = os.path.join(WORK_DIR, f"sub_{idx}.png")
+        sub_a = os.path.join(WORK_DIR, f"sub_{idx}_a.png")
+        sub_b = os.path.join(WORK_DIR, f"sub_{idx}_b.png")
         final_clip = os.path.join(WORK_DIR, f"scene_{idx}.mp4")
         cfg_path = os.path.join(WORK_DIR, f"cfg_{idx}.json")
 
@@ -425,9 +453,11 @@ async def main():
         }
         render_blender_3d_frames(blender_cfg, cfg_path, frames_dir)
 
-        make_subtitle_png(scene["lyrics"], sub_png)
+        part_a, part_b = split_lyrics_two_parts(scene["lyrics"])
+        make_subtitle_png(part_a, sub_a)
+        make_subtitle_png(part_b, sub_b)
         frame_pattern = os.path.join(frames_dir, "frame_%04d.jpg")
-        compose_scene_with_audio_and_subs(frame_pattern, fps, sub_png, audio_path, bgm_path, dur, final_clip)
+        compose_scene_with_audio_and_subs(frame_pattern, fps, sub_a, sub_b, audio_path, bgm_path, dur, final_clip)
         shutil.rmtree(frames_dir, ignore_errors=True)
         clip_paths.append(final_clip)
 
