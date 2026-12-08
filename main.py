@@ -4,11 +4,13 @@ import json
 import math
 import wave
 import time
+import shutil
 import struct
 import base64
 import asyncio
 import textwrap
 import subprocess
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 
 import requests
@@ -166,12 +168,10 @@ def create_nursery_bgm(duration_sec, wav_path):
         pos = (i % beat_len) / beat_len
         t = i / sample_rate
 
-        # Bright xylophone bell lead
         env_lead = min(1.0, pos / 0.04) * math.exp(-3.4 * pos)
         f_lead = melody[step]
         lead = 0.72 * math.sin(2 * math.pi * f_lead * t) + 0.28 * math.sin(2 * math.pi * (f_lead * 2) * t)
 
-        # Warm bouncy bass
         env_bass = min(1.0, pos / 0.03) * math.exp(-2.2 * pos)
         f_bass = bass[step]
         bass_val = math.sin(2 * math.pi * f_bass * t)
@@ -202,7 +202,7 @@ def get_audio_duration(audio_path):
     return float(out)
 
 
-def render_blender_3d_clip(cfg_dict, cfg_path):
+def render_blender_3d_frames(cfg_dict, cfg_path, frames_dir):
     with open(cfg_path, "w", encoding="utf-8") as f:
         json.dump(cfg_dict, f)
 
@@ -217,6 +217,11 @@ def render_blender_3d_clip(cfg_dict, cfg_path):
         os.path.abspath(cfg_path),
     ]
     subprocess.run(cmd, check=True, timeout=240)
+
+    rendered = sorted(f for f in os.listdir(frames_dir) if f.endswith(".jpg"))
+    if not rendered:
+        raise RuntimeError(f"Blender produced no frames in {frames_dir}. Contents: {os.listdir(frames_dir)}")
+    log(f"Rendered {len(rendered)} 3D frames in {frames_dir}")
 
 
 def load_font(size):
@@ -261,7 +266,7 @@ def make_subtitle_png(lyrics, sub_png_path):
     img.save(sub_png_path, "PNG")
 
 
-def compose_scene_with_audio_and_subs(raw_video, sub_png, audio_path, bgm_path, duration, final_clip):
+def compose_scene_with_audio_and_subs(frame_pattern, fps, sub_png, audio_path, bgm_path, duration, final_clip):
     total_dur = duration + 0.5
     filter_complex = (
         f"[0:v][1:v]overlay=0:0:format=auto,format=yuv420p[vout];"
@@ -272,8 +277,10 @@ def compose_scene_with_audio_and_subs(raw_video, sub_png, audio_path, bgm_path, 
     cmd = [
         "ffmpeg",
         "-y",
+        "-framerate",
+        str(fps),
         "-i",
-        raw_video,
+        frame_pattern,
         "-i",
         sub_png,
         "-i",
@@ -308,6 +315,8 @@ def compose_scene_with_audio_and_subs(raw_video, sub_png, audio_path, bgm_path, 
 
 
 def create_thumbnail(raw_thumb_path, title, thumb_path):
+    if not os.path.exists(raw_thumb_path) and os.path.exists(raw_thumb_path + ".png"):
+        raw_thumb_path = raw_thumb_path + ".png"
     img = Image.open(raw_thumb_path).convert("RGBA")
     overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
@@ -386,12 +395,14 @@ async def main():
 
     clip_paths = []
     raw_thumb_path = os.path.join(WORK_DIR, "raw_thumb.png")
+    fps = 20
 
     for idx, scene in enumerate(scenes, start=1):
         log(f"2. Rendering 3D animated scene {idx}/{len(scenes)} in Blender...")
         audio_path = os.path.join(WORK_DIR, f"scene_{idx}.mp3")
         bgm_path = os.path.join(WORK_DIR, f"bgm_{idx}.wav")
-        raw_video = os.path.join(WORK_DIR, f"raw_{idx}.mp4")
+        frames_dir = os.path.join(WORK_DIR, f"frames_{idx}")
+        os.makedirs(frames_dir, exist_ok=True)
         sub_png = os.path.join(WORK_DIR, f"sub_{idx}.png")
         final_clip = os.path.join(WORK_DIR, f"scene_{idx}.mp4")
         cfg_path = os.path.join(WORK_DIR, f"cfg_{idx}.json")
@@ -401,20 +412,22 @@ async def main():
         create_nursery_bgm(dur + 1.0, bgm_path)
 
         blender_cfg = {
-            "fps": 20,
+            "fps": fps,
             "duration": dur + 0.6,
             "action": scene.get("action", "jump_wave"),
             "scene_idx": idx,
             "shirt_color": shirt_color,
             "overall_color": overall_color,
             "pet_type": pet_type,
-            "out_video": os.path.abspath(raw_video),
+            "out_frame_prefix": os.path.abspath(os.path.join(frames_dir, "frame_")),
             "out_thumb": os.path.abspath(raw_thumb_path) if idx == 1 else "",
         }
-        render_blender_3d_clip(blender_cfg, cfg_path)
+        render_blender_3d_frames(blender_cfg, cfg_path, frames_dir)
 
         make_subtitle_png(scene["lyrics"], sub_png)
-        compose_scene_with_audio_and_subs(raw_video, sub_png, audio_path, bgm_path, dur, final_clip)
+        frame_pattern = os.path.join(frames_dir, "frame_%04d.jpg")
+        compose_scene_with_audio_and_subs(frame_pattern, fps, sub_png, audio_path, bgm_path, dur, final_clip)
+        shutil.rmtree(frames_dir, ignore_errors=True)
         clip_paths.append(final_clip)
 
     log("3. Merging 3D animated scenes into final MP4...")
@@ -455,7 +468,6 @@ async def main():
 
     log("4. Uploading 3D animated video to Google Drive...")
     safe_title = re.sub(r"[^a-zA-Z0-9_-]+", "_", title)[:40].strip("_")
-    from datetime import datetime, timezone
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
     folder_name = f"{timestamp}_3D_{safe_title}"
 
